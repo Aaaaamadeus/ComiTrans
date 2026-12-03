@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from comic_translate_core.release_update import (
-    Asset, Release, REPOSITORY_URL, delta_name, installer_name, latest_stable, prepare_update,
+    Asset, Release, REPOSITORY_URL, SIGNPATH_ASSET_LABEL, delta_name, installer_name, latest_stable, prepare_update,
 )
 from comic_translate_desktop.pdf_project import project_link_path
 from comic_translate_core.windows_install import InstalledProduct, installed_product, original_package
@@ -22,13 +22,16 @@ class ReleaseUpdateTests(unittest.TestCase):
                 self.assertIsNone(latest_stable(release, '2.5.2'))
         self.assertEqual(latest_stable({'tag_name': 'v2.10.0'}, '2.9.0').version, '2.10.0')
 
-    def test_only_exact_release_assets_with_digest_can_be_downloaded(self):
+    def test_only_exact_signed_release_assets_with_digest_can_be_downloaded(self):
         name = installer_name('2.6.0')
         item = {'name': name, 'size': 1024, 'digest': 'sha256:' + 'a' * 64,
                 'browser_download_url': f'{REPOSITORY_URL}/releases/download/v2.6.0/{name}'}
         data = {'tag_name': 'v2.6.0', 'html_url': 'https://example.com/fake', 'assets': [item]}
         release = latest_stable(data, '2.5.2')
         self.assertEqual(release.url, f'{REPOSITORY_URL}/releases/tag/v2.6.0')
+        self.assertIsNone(release.installer)
+        item['label'] = SIGNPATH_ASSET_LABEL
+        release = latest_stable(data, '2.5.2')
         self.assertEqual(release.installer.sha256, 'a' * 64)
         item['browser_download_url'] = 'https://example.com/' + name
         self.assertIsNone(latest_stable(data, '2.5.2').installer)
@@ -37,7 +40,7 @@ class ReleaseUpdateTests(unittest.TestCase):
         names = [installer_name('2.6.0'), installer_name('2.6.0', setup=True),
                  delta_name('2.5.2', '2.6.0'), delta_name('2.5.2', '2.6.0', setup=True)]
         url = f'{REPOSITORY_URL}/releases/download/v2.6.0/'
-        assets = [{'name': name, 'size': 1024, 'digest': 'sha256:' + 'a' * 64,
+        assets = [{'name': name, 'label': SIGNPATH_ASSET_LABEL, 'size': 1024, 'digest': 'sha256:' + 'a' * 64,
                    'browser_download_url': url + name} for name in names]
         published = {'tag_name': 'v2.6.0', 'assets': assets}
         for setup in (False, True):
