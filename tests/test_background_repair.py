@@ -31,8 +31,8 @@ class BackgroundRepairTests(unittest.TestCase):
         return Image.new(image.mode, (box[2] - box[0], box[3] - box[1]), '#123456')
 
     def repair(self, editor, box=(10, 10, 60, 60)):
-        if not editor._repair_mode.isChecked():
-            editor._repair_mode.click()
+        if not editor._rectangle_tool.isChecked():
+            editor._rectangle_tool.trigger()
         editor._resize_region_from_canvas(box)
         with patch.object(editor._repair_engine, 'repair_region', side_effect=self.fake_repair):
             editor._repair_btn.click()
@@ -180,7 +180,7 @@ class BackgroundRepairTests(unittest.TestCase):
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.Discard):
             self.assertTrue(editor.load_page(second))
         self.assertFalse(editor._repair_history)
-        self.assertFalse(editor._repair_mode.isChecked())
+        self.assertFalse(editor._rectangle_tool.isChecked())
         self.assertIsNone(editor._repair_box)
         self.assertEqual(cleaned.read_bytes(), original)
 
@@ -188,7 +188,7 @@ class BackgroundRepairTests(unittest.TestCase):
         output, _ = self.page()
         second, _ = self.page('second')
         editor = self.editor(output)
-        editor._repair_mode.click()
+        editor._rectangle_tool.trigger()
         editor._resize_region_from_canvas((10, 10, 60, 60))
         release = threading.Event()
         def blocking(image, box):
@@ -214,7 +214,7 @@ class BackgroundRepairTests(unittest.TestCase):
         output, layout = self.page()
         layout.write_text('[]', encoding='utf-8')
         editor = self.editor(output)
-        self.assertTrue(editor._repair_mode.isEnabled())
+        self.assertTrue(editor._rectangle_tool.isEnabled())
         self.repair(editor)
         self.assertTrue(editor.save_image())
         restored = self.editor(output)
@@ -227,7 +227,7 @@ class BackgroundRepairTests(unittest.TestCase):
         plain = self.root / 'missing.png'
         Image.new('RGB', (600, 700), 'white').save(plain)
         editor.load_page(plain)
-        self.assertFalse(editor._repair_mode.isEnabled())
+        self.assertFalse(editor._rectangle_tool.isEnabled())
         self.assertFalse(editor._repair_btn.isEnabled())
         self.assertFalse(editor._repair_undo.isEnabled())
 
@@ -237,7 +237,7 @@ class BackgroundRepairTests(unittest.TestCase):
                 output, _ = self.page(f'zoom-{zoom}')
                 editor = self.canvas_editor(output, zoom)
                 original_box = list(editor.items[0]['mask_box'])
-                editor._repair_mode.click()
+                editor._rectangle_tool.trigger()
                 editor.preview._scroll.horizontalScrollBar().setValue(60)
                 editor.preview._scroll.verticalScrollBar().setValue(100)
                 self.app.processEvents()
@@ -258,7 +258,7 @@ class BackgroundRepairTests(unittest.TestCase):
                 self.assertEqual(editor._repair_box, selected)
                 self.assertEqual(editor.items[0]['mask_box'], original_box)
                 self.assertFalse(editor._dirty)
-                editor._repair_mode.click()
+                editor._rectangle_tool.trigger()
                 self.assertEqual(canvas.region, tuple(original_box))
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from functools import lru_cache
 import time
 from PySide6.QtCore import Qt, QElapsedTimer, QRectF, QPointF, QSize, QTimer, Signal, QEvent
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QImageReader, QRegion
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QImageReader, QRegion, QPolygonF
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QScrollArea, QStackedLayout, QPushButton, QSizePolicy, QProgressBar
 from ..pdf_utils import render_pdf_preview
 from ..config import ICON_PATH
@@ -79,15 +79,37 @@ class PageCanvas(QLabel):
     region_edited = Signal(object)
     region_edit_finished = Signal()
     region_clicked = Signal(int)
+    regions_selected = Signal(object, str)
     region_context_menu = Signal(int, object)
     bubble_created = Signal(object)
+    text_edit_requested = Signal(int)
+    repair_stroke_finished = Signal(object, int, bool)
+    rectangle_restore_requested = Signal(object)
+    rectangle_selected = Signal()
+    wand_clicked = Signal(object)
+    lasso_finished = Signal(object)
+    background_history_requested = Signal(bool)
+    retouch_canceled = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.region = self.image_size = None
         self.region_editable = False
         self.region_creation = False
+        self.rectangle_restore_allowed = True
         self.bubble_creation = False
+        self.text_tool = False
+        self.brush_diameter = 0
+        self.brush_overlay = None
+        self.paint_ink = None
+        self.wand_tool = False
+        self.lasso_tool = False
+        self._lasso_points = []
+        self.original_overlay = (None, 0)
+        self._brush_button = Qt.NoButton
+        self._brush_points = []
+        self._brush_straight = False
+        self._brush_hover = None
         self.stretch_pixmap = False
         self.space_pan = False
         self.regions = []
@@ -203,7 +225,7 @@ class PageCanvas(QLabel):
 
     def _region_at(self, point):
         """Topmost text box under the cursor; inner (smaller) boxes win."""
-        if not self.regions_visible or not self.regions or self.image_size is None:
+        if (not self.regions_visible and not self.text_tool) or not self.regions or self.image_size is None:
             return None
         page = self.page_rect()
         if page.isEmpty() or not page.adjusted(-4, -4, 4, 4).contains(point):
@@ -256,7 +278,7 @@ class PageCanvas(QLabel):
                    'n': Qt.SizeVerCursor, 's': Qt.SizeVerCursor,
                    'w': Qt.SizeHorCursor, 'e': Qt.SizeHorCursor, 'move': Qt.OpenHandCursor}
         if hit is None:
-            if self.region_creation or self.bubble_creation:
+            if self.region_creation or self.bubble_creation or self.wand_tool or self.lasso_tool:
                 self.setCursor(Qt.CrossCursor)
             else:
                 self.unsetCursor()
@@ -265,12 +287,103 @@ class PageCanvas(QLabel):
 
     def cancel_region_drag(self):
         self._region_drag = None
+        self._selection_start = self._selection_rect = None
+        self._brush_button = Qt.NoButton
+        self._brush_points.clear()
+        self._brush_straight = False
+        self._brush_hover = None
+        self._lasso_points.clear()
         if self.mouseGrabber() is self:
             self.releaseMouse()
         self.unsetCursor()
+        self.update()
+
+    def set_retouch_tools(self, text, brush_diameter, wand=False, lasso=False):
+        if (text, brush_diameter, wand, lasso) != (
+                self.text_tool, self.brush_diameter, self.wand_tool, self.lasso_tool):
+            self.cancel_region_drag()
+            self.text_tool, self.brush_diameter = text, brush_diameter
+            self.wand_tool, self.lasso_tool = wand, lasso
+
+    def _image_point(self, position, *, pixel=False):
+        page = self.page_rect()
+        width, height = self.image_size.width(), self.image_size.height()
+        x = (position.x() - page.left()) * width / page.width()
+        y = (position.y() - page.top()) * height / page.height()
+        if pixel:
+            return max(0, min(width - 1, int(x))), max(0, min(height - 1, int(y)))
+        return max(0, min(width, round(x))), max(0, min(height, round(y)))
+
+    def _drag_box(self, start, end):
+        x, y = self._image_point(start)
+        other_x, other_y = self._image_point(end)
+        if x != other_x and y != other_y:
+            return min(x, other_x), min(y, other_y), max(x, other_x), max(y, other_y)
+        return None
+
+    def _extend_brush(self, position):
+        point = self._image_point(position, pixel=True)
+        if self._brush_straight and self._brush_points:
+            self._brush_points[1:] = [point]
+            self.update()
+            return
+        if not self._brush_points or point != self._brush_points[-1]:
+            self._brush_points.append(point)
+        self.update()
+
+    def _extend_lasso(self, position):
+        point = self._image_point(position, pixel=True)
+        if not self._lasso_points or point != self._lasso_points[-1]:
+            self._lasso_points.append(point)
+            self.update()
 
     def mousePressEvent(self, event):
+        if self.lasso_tool:
+            if (event.button() == Qt.LeftButton and not self._lasso_points
+                    and self.page_rect().contains(event.position())):
+                self._extend_lasso(event.position())
+                self.setFocus(Qt.MouseFocusReason)
+                self.grabMouse()
+            event.accept()
+            return
+        if self.page_rect().contains(event.position()):
+            if self.wand_tool and event.button() == Qt.LeftButton:
+                self.setFocus(Qt.MouseFocusReason)
+                self.wand_clicked.emit(self._image_point(event.position(), pixel=True))
+                event.accept()
+                return
+            if self.brush_diameter and event.button() in (Qt.LeftButton, Qt.RightButton):
+                if self._brush_button == Qt.NoButton:
+                    self._brush_button = event.button()
+                    self._brush_straight = bool(event.modifiers() & Qt.ShiftModifier)
+                    self._extend_brush(event.position())
+                    self.setFocus(Qt.MouseFocusReason)
+                    self.grabMouse()
+                event.accept()
+                return
+            if (self.region_creation and self.rectangle_restore_allowed
+                    and event.button() == Qt.RightButton and self._region_drag is None):
+                self._region_drag = ('restore', QPointF(event.position()), self.region)
+                self.setFocus(Qt.MouseFocusReason)
+                self.grabMouse()
+                event.accept()
+                return
         hit = self._region_hit(event.position())
+        if (event.button() == Qt.LeftButton and not self.region_creation and not self.bubble_creation
+                and self.page_rect().contains(event.position())):
+            if event.modifiers() & Qt.ShiftModifier:
+                self._selection_start = QPointF(event.position())
+                self._selection_rect = QRectF(self._selection_start, self._selection_start)
+                self.setFocus(Qt.MouseFocusReason)
+                self.grabMouse()
+                event.accept()
+                return
+            if event.modifiers() & Qt.ControlModifier:
+                index = self._region_at(event.position())
+                if index is not None:
+                    self.regions_selected.emit([index], 'toggle')
+                    event.accept()
+                    return
         if (self.bubble_creation and event.button() == Qt.LeftButton
                 and self.page_rect().contains(event.position())):
             self._region_drag = ('bubble_create', QPointF(event.position()), self.region)
@@ -305,8 +418,9 @@ class PageCanvas(QLabel):
         super().mousePressEvent(event)
 
     def contextMenuEvent(self, event):
-        if self._region_drag is not None or self.region_creation or self.bubble_creation:
-            event.ignore()
+        if (self._region_drag is not None or self.region_creation or self.bubble_creation
+                or self.brush_diameter or self.wand_tool or self.lasso_tool):
+            event.accept()
             return
         index = self._region_at(QPointF(event.pos()))
         if index is not None:
@@ -317,23 +431,20 @@ class PageCanvas(QLabel):
 
     def _drag_region_to(self, point):
         hit, start, original = self._region_drag
-        page = self.page_rect()
-        dx = round((point.x() - start.x()) * self.image_size.width() / page.width())
-        dy = round((point.y() - start.y()) * self.image_size.height() / page.height())
-        if hit in ('create', 'bubble_create'):
-            def image_point(position):
-                return (max(0, min(self.image_size.width(), round((position.x() - page.left()) * self.image_size.width() / page.width()))),
-                        max(0, min(self.image_size.height(), round((position.y() - page.top()) * self.image_size.height() / page.height()))))
-            sx, sy = image_point(start)
-            ex, ey = image_point(point)
-            box = (min(sx, ex), min(sy, ey), max(sx, ex), max(sy, ey))
-            box = box if box[0] < box[2] and box[1] < box[3] else None
-            if box != self.region:
+        if hit in ('create', 'bubble_create', 'restore'):
+            box = self._drag_box(start, point)
+            if hit == 'restore':
+                self._selection_rect = self._box_rect(box) if box is not None else None
+                self.update()
+            elif box != self.region:
                 self.region = box
                 self.update()
                 if hit == 'create':
                     self.region_edited.emit(box)
             return
+        page = self.page_rect()
+        dx = round((point.x() - start.x()) * self.image_size.width() / page.width())
+        dy = round((point.y() - start.y()) * self.image_size.height() / page.height())
         x1, y1, x2, y2 = map(int, original)
         if hit == 'move':
             width, height = x2 - x1, y2 - y1
@@ -356,6 +467,27 @@ class PageCanvas(QLabel):
             self.region_edited.emit(box)
 
     def mouseMoveEvent(self, event):
+        if self.lasso_tool:
+            inside = self.page_rect().contains(event.position())
+            if self._lasso_points:
+                self._extend_lasso(event.position())
+            self.setCursor(Qt.CrossCursor if inside or self._lasso_points else Qt.ArrowCursor)
+            event.accept()
+            return
+        if self.brush_diameter:
+            inside = self.page_rect().contains(event.position())
+            self._brush_hover = QPointF(event.position()) if inside else None
+            self.setCursor(Qt.CrossCursor if inside else Qt.ArrowCursor)
+            if self._brush_button != Qt.NoButton:
+                self._extend_brush(event.position())
+            self.update()
+            event.accept()
+            return
+        if getattr(self, '_selection_start', None) is not None:
+            self._selection_rect = QRectF(self._selection_start, event.position()).normalized().intersected(self.page_rect())
+            self.update()
+            event.accept()
+            return
         if self._region_drag is not None:
             self._drag_region_to(event.position())
             event.accept()
@@ -377,6 +509,41 @@ class PageCanvas(QLabel):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._lasso_points:
+            if event.button() == Qt.LeftButton:
+                self._extend_lasso(event.position())
+                points = tuple(self._lasso_points)
+                self.cancel_region_drag()
+                self._region_cursor(None)
+                if len(points) >= 3:
+                    self.lasso_finished.emit(points)
+            event.accept()
+            return
+        if self._brush_button != Qt.NoButton and event.button() == self._brush_button:
+            self._extend_brush(event.position())
+            points = tuple(self._brush_points)
+            self.cancel_region_drag()
+            self.repair_stroke_finished.emit(points, self.brush_diameter, event.button() == Qt.RightButton)
+            event.accept()
+            return
+        if self._region_drag is not None and self._region_drag[0] == 'restore':
+            if event.button() == Qt.RightButton:
+                box = self._drag_box(self._region_drag[1], event.position())
+                self.cancel_region_drag()
+                if box is not None:
+                    self.rectangle_restore_requested.emit(box)
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton and getattr(self, '_selection_start', None) is not None:
+            rect = self._selection_rect
+            indices = [index for index, box in self.regions if rect.intersects(self._box_rect(box))]
+            self._selection_start = self._selection_rect = None
+            if self.mouseGrabber() is self:
+                self.releaseMouse()
+            self.regions_selected.emit(indices, 'add' if event.modifiers() & Qt.ControlModifier else 'replace')
+            self.update()
+            event.accept()
+            return
         if event.button() == Qt.LeftButton and self._region_drag is not None:
             self._drag_region_to(event.position())
             drag = self._region_drag
@@ -390,12 +557,36 @@ class PageCanvas(QLabel):
                 return
             self.cancel_region_drag()
             self._region_cursor(self._region_hit(event.position()))
-            self.region_edit_finished.emit()
+            if self.region_creation:
+                if self.region is not None and self.region != drag[2]:
+                    self.rectangle_selected.emit()
+            else:
+                self.region_edit_finished.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event):
+        if self.brush_diameter or self.region_creation or self.wand_tool or self.lasso_tool:
+            redo = event.matches(QKeySequence.StandardKey.Redo)
+            if redo or event.matches(QKeySequence.StandardKey.Undo):
+                if self._brush_button == Qt.NoButton and self._region_drag is None and not self._lasso_points:
+                    self.background_history_requested.emit(redo)
+                event.accept()
+                return
+        if event.key() == Qt.Key_Escape and (
+                self._brush_button != Qt.NoButton or self._lasso_points
+                or (self._region_drag is not None and self._region_drag[0] == 'restore')):
+            self.cancel_region_drag()
+            event.accept()
+            return
+        if event.key() == Qt.Key_Escape and getattr(self, '_selection_start', None) is not None:
+            self._selection_start = self._selection_rect = None
+            if self.mouseGrabber() is self:
+                self.releaseMouse()
+            self.update()
+            event.accept()
+            return
         if event.key() == Qt.Key_Escape and self._region_drag is not None:
             if self._region_drag[0] == 'bubble_create':
                 self.cancel_region_drag()
@@ -411,9 +602,27 @@ class PageCanvas(QLabel):
             self.update()
             event.accept()
             return
+        if event.key() == Qt.Key_Escape and (
+                self.brush_diameter or self.text_tool or self.region_creation or self.wand_tool
+                or self.bubble_creation or self.lasso_tool):
+            self.retouch_canceled.emit()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
+    def mouseDoubleClickEvent(self, event):
+        if self.text_tool and event.button() == Qt.LeftButton:
+            index = self._region_at(event.position())
+            if index is not None:
+                self.text_edit_requested.emit(index)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def leaveEvent(self, event):
+        if self._brush_hover is not None:
+            self._brush_hover = None
+            self.update()
         if self._hover_index != -1:
             self._hover_index = -1
             self._hover_strength = 0.0
@@ -429,9 +638,11 @@ class PageCanvas(QLabel):
         super().hideEvent(event)
 
     def event(self, event):
-        if event.type() == QEvent.UngrabMouse and getattr(self, '_region_drag', None) is not None:
-            self._region_drag = None
-            self.unsetCursor()
+        if event.type() == QEvent.UngrabMouse and (
+                getattr(self, '_region_drag', None) is not None
+                or getattr(self, '_brush_button', Qt.NoButton) != Qt.NoButton
+                or getattr(self, '_lasso_points', ())):
+            self.cancel_region_drag()
         return super().event(event)
 
     def changeEvent(self, event):
@@ -472,6 +683,12 @@ class PageCanvas(QLabel):
         if page.isEmpty():
             return
         painter = QPainter(self)
+        original, opacity = self.original_overlay
+        if original is not None and opacity:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            painter.setOpacity(opacity / 100)
+            painter.drawPixmap(page, original, QRectF(original.rect()))
+            painter.setOpacity(1)
         margin = QRegion(bounds).subtracted(QRegion(page.adjusted(-12, -12, 12, 12).toAlignedRect()))
         painter.setClipRegion(margin)
         draw_corner_tones(painter, QRectF(bounds),
@@ -490,6 +707,15 @@ class PageCanvas(QLabel):
         painter.setPen(edge)
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(page.adjusted(.5, .5, -.5, -.5))
+        if self.brush_diameter or self.wand_tool or self.lasso_tool:
+            self._paint_brush_overlay(painter, page)
+        rubber = getattr(self, '_selection_rect', None)
+        if rubber is not None:
+            painter.setPen(QPen(QColor(color('guide')), 1, Qt.DashLine))
+            tint = QColor(color('guide'))
+            tint.setAlpha(25)
+            painter.setBrush(tint)
+            painter.drawRect(rubber)
         selected_index = None
         if self.regions_visible and self.regions:
             painter.setClipping(False)
@@ -503,7 +729,12 @@ class PageCanvas(QLabel):
                     selected_index = index
                     continue
                 guide = QColor(color('guide'))
-                if index == self._hover_index:
+                if index in getattr(self, 'selected_indices', set()):
+                    pen = QPen(QColor(color('guide')), 2, Qt.SolidLine)
+                    pen.setCosmetic(True)
+                    painter.setPen(pen)
+                    painter.setBrush(Qt.NoBrush)
+                elif index == self._hover_index:
                     hs = max(0.25, min(1.0, self._hover_strength if self._hover_strength > 0 else 1.0))
                     halo = QColor(color('guideHalo'))
                     halo.setAlpha(int(round(180 * hs)))
@@ -577,16 +808,69 @@ class PageCanvas(QLabel):
         painter.end()
 
 
+    def _paint_brush_overlay(self, painter, page):
+        painter.save()
+        painter.setClipRect(page)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if self.brush_overlay is not None:
+            box, overlay = self.brush_overlay
+            painter.drawImage(self._box_rect(box), overlay)
+        sx = page.width() / self.image_size.width()
+        sy = page.height() / self.image_size.height()
+        if len(self._lasso_points) > 1:
+            points = QPolygonF([QPointF(page.left() + (x + .5) * sx, page.top() + (y + .5) * sy)
+                               for x, y in self._lasso_points])
+            guide = QColor(color('guide'))
+            painter.setPen(QPen(guide, 1, Qt.DashLine))
+            if len(points) > 2:
+                guide.setAlpha(25)
+                painter.setBrush(guide)
+                painter.drawPolygon(points)
+            else:
+                painter.drawPolyline(points)
+        diameter = self.brush_diameter * min(sx, sy)
+        picking_ink = self.paint_ink is not None and self._brush_button == Qt.RightButton
+        if self._brush_points and not picking_ink:
+            tone = self.paint_ink
+            if tone is None:
+                tone = QColor(color('guideHalo' if self._brush_button == Qt.RightButton else 'guide'))
+                tone.setAlpha(112)
+            points = QPolygonF([QPointF(page.left() + (x + .5) * sx, page.top() + (y + .5) * sy)
+                               for x, y in self._brush_points])
+            painter.setPen(QPen(tone, diameter, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            if len(points) == 1:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(tone)
+                painter.drawEllipse(points[0], diameter / 2, diameter / 2)
+            else:
+                painter.drawPolyline(points)
+        if self._brush_hover is not None:
+            for name, width in (('guideHalo', 3), ('guide', 1)):
+                painter.setPen(QPen(QColor(color(name)), width))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(self._brush_hover, diameter / 2, diameter / 2)
+        painter.restore()
+
+
 class ImagePreview(QWidget):
     import_requested = Signal()
     region_edited = Signal(object)
     region_edit_finished = Signal()
     region_clicked = Signal(int)
+    regions_selected = Signal(object, str)
     region_context_menu = Signal(int, object)
     bubble_created = Signal(object)
     zoom_changed = Signal(object)
     color_picked = Signal(object)
     color_pick_canceled = Signal()
+    text_edit_requested = Signal(int)
+    repair_stroke_finished = Signal(object, int, bool)
+    rectangle_restore_requested = Signal(object)
+    rectangle_selected = Signal()
+    wand_clicked = Signal(object)
+    lasso_finished = Signal(object)
+    background_history_requested = Signal(bool)
+    retouch_canceled = Signal()
 
     MIN_ZOOM, MAX_ZOOM = 0.05, 8.0
 
@@ -601,6 +885,10 @@ class ImagePreview(QWidget):
         self._zoom_tool = False
         self._color_picking = False
         self._suppress_context_until = 0.0
+        self._retouch_tools = (False, 0, False, False)
+        self._brush_overlay = None
+        self._paint_ink = None
+        self._original_overlay = (None, 0)
         self.setMinimumSize(120, 100)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self._stack = QStackedLayout(self)
@@ -677,6 +965,8 @@ class ImagePreview(QWidget):
         self._label.region_clicked.connect(self.region_clicked)
         self._label.region_context_menu.connect(self.region_context_menu)
         self._label.bubble_created.connect(self.bubble_created)
+        self._label.regions_selected.connect(self.regions_selected)
+        self._connect_retouch_signals(self._label)
         self._label.installEventFilter(self)
         self._label.setObjectName('previewLabel')
         self._label.setAlignment(Qt.AlignCenter)
@@ -688,6 +978,48 @@ class ImagePreview(QWidget):
         self._scroll.setAlignment(Qt.AlignCenter)
         self._scroll.viewport().installEventFilter(self)
         self._stack.addWidget(self._scroll)
+
+    def _connect_retouch_signals(self, label):
+        label.text_edit_requested.connect(self.text_edit_requested)
+        label.repair_stroke_finished.connect(self.repair_stroke_finished)
+        label.rectangle_restore_requested.connect(self.rectangle_restore_requested)
+        label.rectangle_selected.connect(self.rectangle_selected)
+        label.wand_clicked.connect(self.wand_clicked)
+        label.lasso_finished.connect(self.lasso_finished)
+        label.background_history_requested.connect(self.background_history_requested)
+        label.retouch_canceled.connect(self.retouch_canceled)
+
+    def set_retouch_tools(self, *, text=False, brush_diameter=0, wand=False, lasso=False):
+        state = (text, brush_diameter, wand, lasso)
+        if self._retouch_tools == state:
+            return
+        self._retouch_tools = state
+        self._apply_retouch_tools()
+        self._update_canvas_focus()
+
+    def _apply_retouch_tools(self):
+        self._label.set_retouch_tools(*self._retouch_tools)
+        self._label.brush_overlay = self._brush_overlay
+        self._label.paint_ink = self._paint_ink
+        self._label.original_overlay = self._original_overlay
+        self._label.update()
+
+    def set_original_overlay(self, pixmap, opacity):
+        self._original_overlay = (pixmap, opacity)
+        self._label.original_overlay = self._original_overlay
+        self._label.update()
+
+    def set_brush_overlay(self, overlay):
+        self._brush_overlay = overlay
+        self._label.brush_overlay = overlay
+        self._label.update()
+
+    def set_paint_ink(self, ink):
+        if self._paint_ink == ink:
+            return
+        self._paint_ink = ink
+        self._label.paint_ink = ink
+        self._label.update()
 
     def eventFilter(self, watched, event):
         viewport = self._scroll.viewport()
@@ -739,7 +1071,12 @@ class ImagePreview(QWidget):
                 self._wheel_scroll(event)
             return True
         if event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
-            if watched is self._label and (self._label.region_creation
+            if (watched is self._label and (self._label.brush_diameter or self._label.lasso_tool)
+                    and not self._space_pan):
+                self._label.mousePressEvent(event)
+                return True
+            if watched is self._label and (self._label.region_creation or self._label.wand_tool or self._label.lasso_tool
+                                           or (self._label.text_tool and not self._space_pan)
                                            or self._label._region_hit(event.position()) is not None):
                 return super().eventFilter(watched, event)
             self.set_zoom(None if self._zoom is not None or self._fit_width else 1.0)
@@ -752,6 +1089,8 @@ class ImagePreview(QWidget):
         if event.type() == QEvent.MouseButtonPress and (
                 event.button() == Qt.MiddleButton
                 or (event.button() == Qt.LeftButton and self._space_pan)):
+            if self._label.lasso_tool:
+                self.cancel_region_drag()
             self._pan = (QPointF(event.position()),
                          self._scroll.horizontalScrollBar().value(),
                          self._scroll.verticalScrollBar().value())
@@ -875,6 +1214,8 @@ class ImagePreview(QWidget):
 
     def set_space_pan(self, active):
         """Temporary Hand tool, the way Photoshop binds the Space bar."""
+        if active and not self._space_pan and self._label.lasso_tool:
+            self.cancel_region_drag()
         self._space_pan = bool(active)
         self._label.space_pan = self._space_pan
         self._update_canvas_cursor()
@@ -932,6 +1273,8 @@ class ImagePreview(QWidget):
         page = self._label.page_rect()
         if page.isEmpty():
             return
+        if self._label.brush_diameter or self._label.lasso_tool:
+            self.cancel_region_drag()
         horizontal = self._scroll.horizontalScrollBar()
         vertical = self._scroll.verticalScrollBar()
         image_x = (position.x() + horizontal.value() - page.left()) / self._scale
@@ -944,9 +1287,10 @@ class ImagePreview(QWidget):
         vertical.setValue(round(page.top() + image_y * self._scale - position.y()))
         self.zoom_changed.emit(self._scale)
 
-    def set_region_creation(self, enabled):
+    def set_region_creation(self, enabled, *, restore=True):
         self.cancel_region_drag()
         self._label.region_creation = enabled
+        self._label.rectangle_restore_allowed = restore
         self._label.bubble_creation = False
         self.set_region(None)
 
@@ -960,24 +1304,33 @@ class ImagePreview(QWidget):
         """All text boxes of the page, in image coordinates; click to select."""
         self._label.set_regions(regions, visible)
 
+    def set_selected_regions(self, indices):
+        self._selected_regions = set(indices)
+        self._label.selected_indices = self._selected_regions
+        self._label.update()
+
     def set_region(self, box=None, *, editable=False):
         """Canvas-only selection guide; never alter the rendered/exported pixels."""
         prev_box = self._label.region
         new_box = tuple(box) if box is not None else None
         self._label.region = new_box
         self._label.region_editable = editable and box is not None
-        self._label.setFocusPolicy(Qt.StrongFocus if (self._label.region_editable
-                               or self._label.region_creation or self._label.bubble_creation
-                               or self._color_picking)
-                               else Qt.NoFocus)
+        self._update_canvas_focus()
         self._label.setToolTip(tr(tr('拖动边角调整蒙版大小，框内拖动位置；Esc 恢复本次拖动前的范围')
                                if self._label.region_editable else ''))
         if (not self._label.region_editable and not self._label.region_creation
-                and not self._label.bubble_creation):
+                and not self._label.bubble_creation and not self._label.brush_diameter
+                and not self._label.lasso_tool):
             self.cancel_region_drag()
         if new_box is not None and new_box != prev_box and self._label._region_drag is None:
             self._label.trigger_select_pulse()
         self._label.update()
+
+    def _update_canvas_focus(self):
+        self._label.setFocusPolicy(Qt.StrongFocus if (
+            self._label.region_editable or self._label.region_creation or self._label.bubble_creation
+            or self._label.text_tool or self._label.brush_diameter or self._label.wand_tool
+            or self._label.lasso_tool or self._color_picking) else Qt.NoFocus)
 
     def cancel_region_drag(self):
         self._label.cancel_region_drag()

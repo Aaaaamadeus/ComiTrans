@@ -104,8 +104,10 @@ class StripPreview(ImagePreview):
             label.region_edited.connect(self.region_edited)
             label.region_edit_finished.connect(self.region_edit_finished)
             label.region_clicked.connect(self.region_clicked)
+            label.regions_selected.connect(self.regions_selected)
             label.region_context_menu.connect(self.region_context_menu)
             label.bubble_created.connect(self.bubble_created)
+            self._connect_retouch_signals(label)
         label.setToolTip(Path(key).name)
         self._pages[key][0] = label
         self._canvas_keys[label] = key
@@ -117,6 +119,9 @@ class StripPreview(ImagePreview):
         label.cancel_region_drag()
         label.region = None
         label.region_editable = label.region_creation = label.bubble_creation = False
+        label.set_retouch_tools(False, 0)
+        label.brush_overlay = None
+        label.original_overlay = (None, 0)
         label.clear()
         label.hide()
         self._spares.append(label)
@@ -143,15 +148,21 @@ class StripPreview(ImagePreview):
         self.cancel_region_drag()
         previous = self._label
         region, editable, creation = previous.region, previous.region_editable, previous.region_creation
+        restore = previous.rectangle_restore_allowed
         bubble_creation = previous.bubble_creation
         previous.region = None
         previous.region_editable = previous.region_creation = previous.bubble_creation = False
+        previous.set_retouch_tools(False, 0)
+        previous.brush_overlay = None
+        previous.original_overlay = (None, 0)
         previous.update()
         self._continuous = enabled
         self._label = self._mount(self._active_path) if enabled and self._active_path else self._single_label
         self._label.image_size = self._original.size()
         self._label.region_creation = creation
+        self._label.rectangle_restore_allowed = restore
         self._label.bubble_creation = bubble_creation
+        self._apply_retouch_tools()
         self.set_region(region, editable=editable)
         self._apply_regions()
         if not self._original.isNull():
@@ -172,9 +183,13 @@ class StripPreview(ImagePreview):
             self.cancel_region_drag()
             self._label.region = None
             self._label.region_editable = self._label.region_creation = self._label.bubble_creation = False
+            self._label.set_retouch_tools(False, 0)
+            self._label.brush_overlay = None
+            self._label.original_overlay = (None, 0)
             self._label.clear()
         self._active_path = key
         self._label = self._mount(key) if self._continuous else self._single_label
+        self._apply_retouch_tools()
         self._apply_regions()
 
     def set_regions(self, regions, visible=True):
@@ -185,6 +200,7 @@ class StripPreview(ImagePreview):
         regions, visible = getattr(self, '_regions', ([], True))
         if self._label is not None:
             self._label.set_regions(regions, visible)
+            self._label.selected_indices = getattr(self, '_selected_regions', set())
 
     def set_image(self, path):
         self.activate_page(path)

@@ -5,8 +5,8 @@ import sys
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
-from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QUrl, QVariantAnimation
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QPainter, QPixmap, QIcon, QImageReader, QShortcut, QKeySequence
+from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QColor, QFont, QPainter, QPixmap, QIcon, QImageReader, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy, QTabWidget, QCheckBox, QToolButton, QApplication, QLineEdit, QTextEdit, QAbstractSpinBox, QAbstractButton, QAbstractItemView, QStyledItemDelegate, QStyle)
 from ..config import load_ai_config, MAIN_DIR
 from ..font_library import available_fonts, font_description, font_display_name, font_reference, import_font, inspect_font, resolve_font_reference
@@ -20,11 +20,14 @@ from ..background_repair import BackgroundRepair, RepairWorker, save_editor_file
 from ..pdf_export import PdfExportWorker
 from ..pdf_utils import PdfProcessingError
 from ..editor_jobs import LatestJobQueue, read_page, read_project_pages, SaveRequest
+from .editor_history import PageEdit, PageEditHistory, RepairHistoryEdit
 from ..lettering_transform import text_transform, transform_layer, outline_width
+from ..productivity import STYLE_DEFAULTS, lettering_style, apply_lettering_style
 from .color_picker import TextColorPicker
+from .color_wheel import choose_wheel_color
 from .strip_preview import StripPreview
 from .thumbnail_loader import ThumbnailLoader
-from .theme import color, set_themed_icon, ui_font
+from .theme import color, set_themed_icon, theme_changed, ui_font
 from .manga_components import PanelHeading
 from .motion import (
     STANDARD,
@@ -38,8 +41,9 @@ from .motion import (
 )
 from .searchable_combo import SearchableFontCombo
 from .favorite_fonts import FavoriteFontBar
-from .tool_flow import ToolFlowLayout
-from PySide6.QtWidgets import QColorDialog
+from .retouch_icons import retouch_icon
+from .retouch_tools import connected_color_mask, ellipse_mask, lasso_selection, paint_stroke, screentone_mask
+from PySide6.QtWidgets import QInputDialog, QSlider
 
 STYLE_LABELS = {
     "dialogue": "普通对话",
@@ -161,10 +165,23 @@ class EditorPage(QWidget):
         self._last_available_width = None
         self._row_dirty = False
         self._font_choice_dirty = False
+        self._pending_style_keys = set()
+        self._pending_style_rows = []
+        self._style_clipboard = None
+        self._style_history = []
+        self._edit_history = PageEditHistory()
         self._cleaned_image = None
         self._original_image = None
+        self._original_compare_pixmap = None
         self._repair_history = []
+        self._repair_redo = []
         self._repair_box = None
+        self._repair_mask = None
+        self._repair_mask_fillable = False
+        self._brush_diameter = 24
+        self._paint_opacity = 100
+        self._halftone_settings = (14, 5, False)
+        self._wand_tolerance = 24
         self._fill_color = QColor('#ffffff')
         self._repair_worker = None
         self._repair_engine = BackgroundRepair(
@@ -297,6 +314,69 @@ class EditorPage(QWidget):
         layout.addWidget(widget)
         return cell
 
+    @staticmethod
+    def _style_retouch_icon_button(button):
+        button.setObjectName('retouchIconButton')
+        button.setProperty('role', 'chip')
+        button.setFixedSize(29, 29)
+        button.setIconSize(QSize(18, 18))
+        button.setFocusPolicy(Qt.StrongFocus)
+
+    def _populate_retouch_rail(self, grid):
+        controls = (
+            (self._text_tool, 'text'), (self._add_bubble_btn, 'bubble'),
+            (self._brush_tool, 'repair-brush'), (self._repair_btn, 'repair'),
+            (self._rectangle_tool, 'rectangle'), (self._wand_tool, 'wand'),
+            (self._lasso_tool, 'lasso'), (self._clear_selection_action, 'clear-selection'),
+            (self._paint_tool, 'paint'), (self._halftone_tool, 'halftone'),
+            (self._undo_edit_action, 'undo'), (self._redo_edit_action, 'redo'),
+            (self._zoom_tool_action, 'zoom'), (self._retouch_menu_btn, 'more'),
+        )
+        self._retouch_icon_buttons = {}
+        for index, (control, name) in enumerate(controls):
+            if isinstance(control, QAction):
+                button = QToolButton(self)
+                button.setDefaultAction(control)
+                button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+                button.setAccessibleName(control.text().split('\t')[0])
+            else:
+                button = control
+            self._style_retouch_icon_button(button)
+            self._retouch_icon_bindings.append((control, name))
+            self._retouch_icon_buttons[name] = button
+            grid.addWidget(button, index // 2, index % 2)
+        theme_changed.changed.connect(self._refresh_retouch_icons)
+        self._refresh_retouch_icons()
+
+    def _refresh_retouch_icons(self, *_args):
+        for control, name in self._retouch_icon_bindings:
+            control.setIcon(retouch_icon(name, color('ink'), color('disabled')))
+
+    @staticmethod
+    def _inspector_section(title):
+        card = QFrame()
+        card.setObjectName('inspectorCard')
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(8, 5, 8, 8)
+        card_layout.setSpacing(4)
+        toggle = QToolButton()
+        toggle.setText(title)
+        toggle.setCheckable(True)
+        toggle.setChecked(True)
+        toggle.setArrowType(Qt.DownArrow)
+        toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        toggle.setProperty('role', 'quiet')
+        toggle.setProperty('compact', True)
+        card_layout.addWidget(toggle)
+        content = QWidget(card)
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(6)
+        card_layout.addWidget(content)
+        toggle.toggled.connect(content.setVisible)
+        toggle.toggled.connect(lambda expanded: toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow))
+        return card, toggle, content_layout
+
     def _build_ui(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -370,8 +450,18 @@ class EditorPage(QWidget):
         self._view_menu.addAction(tr('适应页面') + '\tCtrl+0', lambda: self.preview.set_zoom(None))
         self._view_menu.addAction(tr('实际大小 (100%)') + '\tCtrl+1', lambda: self.preview.set_zoom(1.0))
         self._view_menu.addAction(tr('适应宽度') + '\tCtrl+2', lambda: self.preview.set_fit_width())
+        self._view_menu.addSeparator()
+        self._original_compare_action = self._view_menu.addAction(tr('原图对照'))
+        self._original_compare_action.setCheckable(True)
         self._view_menu_btn.setMenu(self._view_menu)
         toolbar.addWidget(self._view_menu_btn)
+        self._show_favorites_btn = QToolButton(self)
+        self._show_favorites_btn.setAccessibleName(tr('显示快捷字体栏'))
+        self._show_favorites_btn.setToolTip(tr('显示快捷字体栏'))
+        self._show_favorites_btn.clicked.connect(lambda: self._set_favorite_bar_visible(True))
+        self._retouch_icon_bindings = [(self._show_favorites_btn, 'fonts')]
+        self._style_retouch_icon_button(self._show_favorites_btn)
+        toolbar.addWidget(self._show_favorites_btn)
 
         self._focus_btn = QPushButton(tr('退出专注'))
         self._focus_btn.setCheckable(True)
@@ -418,6 +508,44 @@ class EditorPage(QWidget):
         self._zoom_in_btn.setToolTip(tr('放大 · Ctrl+='))
         self._zoom_in_btn.clicked.connect(lambda: self.preview.zoom_by(1.25))
         toolbar.addWidget(self._zoom_in_btn)
+        self._retouch_menu_btn = QToolButton(self)
+        self._retouch_menu_btn.setAccessibleName(tr('精修工具选项'))
+        self._retouch_menu_btn.setToolTip(tr('精修工具选项'))
+        self._retouch_menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self._retouch_menu = QMenu(self._retouch_menu_btn)
+        self._retouch_menu.setToolTipsVisible(True)
+        self._text_tool = self._retouch_menu.addAction(tr('文字工具'))
+        self._brush_tool = self._retouch_menu.addAction(tr('修复画笔'))
+        self._paint_tool = self._retouch_menu.addAction(tr('彩色画笔'))
+        self._rectangle_tool = self._retouch_menu.addAction(tr('矩形工具'))
+        self._wand_tool = self._retouch_menu.addAction(tr('魔棒选区'))
+        self._lasso_tool = self._retouch_menu.addAction(tr('套索工具'))
+        self._halftone_tool = self._retouch_menu.addAction(tr('网点'))
+        self._mask_tools = (self._brush_tool, self._wand_tool, self._lasso_tool)
+        self._stroke_tools = (self._brush_tool, self._paint_tool)
+        self._rectangle_tools = (self._rectangle_tool, self._halftone_tool)
+        self._retouch_actions = (self._text_tool, *self._rectangle_tools, self._wand_tool,
+                                 self._lasso_tool, *self._stroke_tools)
+        for action in self._retouch_actions:
+            action.setCheckable(True)
+        self._text_tool.setToolTip(tr('双击画布上的文字框编辑译文。'))
+        self._brush_tool.setToolTip(tr('左键涂抹选区，右键擦除选区，按住 Shift 可画直线。完成后点击“修补选区”。'))
+        self._paint_tool.setToolTip(tr('左键用当前填充色绘制，右键取色，按住 Shift 可画直线。'))
+        self._wand_tool.setToolTip(tr('点击相近颜色的连通区域，选中后可修补或填色。'))
+        self._lasso_tool.setToolTip(tr('按住左键沿边界拖动，松开后闭合选区，可修补或填色。'))
+        self._halftone_tool.setToolTip(tr('拖出矩形选区后设置并添加漫画网点。'))
+        self._retouch_menu.addSeparator()
+        self._brush_size_action = self._retouch_menu.addAction(tr('画笔直径…'), self._choose_brush_size)
+        self._paint_opacity_action = self._retouch_menu.addAction(tr('画笔不透明度…'), self._choose_paint_opacity)
+        self._wand_tolerance_action = self._retouch_menu.addAction(tr('魔棒容差…'), self._choose_wand_tolerance)
+        self._auto_rectangle_action = self._retouch_menu.addAction(tr('拖完矩形后自动修补'))
+        self._auto_rectangle_action.setCheckable(True)
+        self._retouch_menu.addSeparator()
+        self._clear_selection_action = self._retouch_menu.addAction(tr('清除选区'), self._clear_retouch_selection)
+        self._repair_redo_action = QAction(tr('重做修补'), self)
+        self._repair_redo_action.triggered.connect(self.redo_background_repair)
+        self._retouch_menu_btn.setMenu(self._retouch_menu)
+        self._build_edit_history_actions()
         toolbar.addStretch()
 
         self._export_pdf_btn = QPushButton(tr('导出 PDF'), self)
@@ -452,7 +580,6 @@ class EditorPage(QWidget):
         self._save_btn = QPushButton(tr('保存图片'))
         self._save_btn.setProperty('role', 'primary')
         toolbar.addWidget(self._save_btn)
-        root.addWidget(toolbar_frame)
 
         self._favorite_fonts = FavoriteFontBar(self.config)
         self._favorite_fonts.font_selected.connect(self._apply_favorite_font)
@@ -460,6 +587,7 @@ class EditorPage(QWidget):
         self._favorite_fonts.hide_requested.connect(lambda: self._set_favorite_bar_visible(False))
         self._favorite_fonts.slots_changed.connect(self._on_favorite_slots_changed)
         root.addWidget(self._favorite_fonts)
+        root.addWidget(toolbar_frame)
 
         self._status = QLabel(tr('导入带布局数据的已翻译图片或 PDF，或从自动处理结果进入精修。'))
         self._status.setWordWrap(True)
@@ -543,10 +671,19 @@ class EditorPage(QWidget):
         self.preview.region_clicked.connect(self._select_block)
         self.preview.region_context_menu.connect(self._show_canvas_bubble_context_menu)
         self.preview.bubble_created.connect(self._add_bubble_from_canvas)
+        self.preview.text_edit_requested.connect(self._edit_canvas_text)
+        self.preview.repair_stroke_finished.connect(self._accept_repair_stroke)
+        self.preview.rectangle_restore_requested.connect(self._restore_rectangle)
+        self.preview.rectangle_selected.connect(self._on_rectangle_selected)
+        self.preview.wand_clicked.connect(self._select_with_wand)
+        self.preview.lasso_finished.connect(self._select_with_lasso)
+        self.preview.background_history_requested.connect(
+            lambda redo: self.redo_edit() if redo else self.undo_edit())
+        self.preview.retouch_canceled.connect(lambda: self._select_canvas_tool(None))
         self.preview.color_picked.connect(self._accept_fill_color)
         self.preview.color_pick_canceled.connect(lambda: self._pick_fill_btn.setChecked(False))
         self.preview.installEventFilter(self)
-        self._zoom_tool_btn.toggled.connect(self.preview.set_zoom_tool)
+        self._zoom_tool_btn.toggled.connect(self._toggle_canvas_zoom_mode)
         self._canvas_frame = canvas
         self._zoom_hud = QLabel(canvas)
         self._zoom_hud.setObjectName('zoomHud')
@@ -559,37 +696,31 @@ class EditorPage(QWidget):
 
         canvas_tools_frame = QFrame()
         canvas_tools_frame.setObjectName('canvasToolBar')
-        canvas_tools = ToolFlowLayout(canvas_tools_frame)
-        canvas_tools.setContentsMargins(8, 5, 8, 5)
-        canvas_tools.setSpacing(5)
-        self._repair_mode = QPushButton(tr('框选背景'))
-        self._repair_mode.setCheckable(True)
-        self._repair_mode.setToolTip(tr('拖动框选修补范围，拖动边角调整；Esc 取消本次拖动。'))
-        self._add_bubble_btn = QPushButton(tr('添加气泡框'))
+        canvas_tools = QGridLayout(canvas_tools_frame)
+        canvas_tools.setContentsMargins(5, 5, 5, 5)
+        canvas_tools.setSpacing(3)
+        rectangle_hint = tr('左键拖出矩形选区，右键拖动恢复背景。按 Esc 取消。')
+        self._rectangle_tool.setToolTip(rectangle_hint)
+        self._add_bubble_btn = QPushButton()
+        self._add_bubble_btn.setAccessibleName(tr('添加气泡框'))
         self._add_bubble_btn.setCheckable(True)
         self._add_bubble_btn.setToolTip(tr('在画布上拖动一个矩形，添加可自由编辑的文字气泡框。'))
-        self._repair_btn = QPushButton(tr('修补选区'))
-        self._repair_undo = QPushButton(tr('撤回修补'))
+        self._repair_btn = QPushButton()
+        self._repair_btn.setAccessibleName(tr('修补选区'))
+        self._repair_undo = QPushButton(tr('撤回修补'), self)
         self._repair_undo.setToolTip(tr('优先撤回手动修补；没有手动记录时，还原选中气泡的自动修补与嵌字。旧结果请先关联原图。'))
-        for button in (self._repair_mode, self._add_bubble_btn):
-            button.setProperty('compact', True)
-            button.setProperty('role', 'chip')
-            canvas_tools.addWidget(button)
-        self._repair_mode.toggled.connect(self._toggle_repair_mode)
+        self._repair_undo.hide()
+        for tool in self._rectangle_tools:
+            tool.toggled.connect(self._toggle_rectangle_tool)
+        self._text_tool.toggled.connect(self._toggle_retouch_tool)
+        self._brush_tool.toggled.connect(self._toggle_retouch_tool)
+        self._paint_tool.toggled.connect(self._toggle_retouch_tool)
+        self._wand_tool.toggled.connect(self._toggle_retouch_tool)
+        self._lasso_tool.toggled.connect(self._toggle_retouch_tool)
         self._add_bubble_btn.toggled.connect(self._toggle_bubble_creation)
         self._repair_btn.clicked.connect(self._start_background_repair)
         self._repair_undo.clicked.connect(self.undo_background_repair)
-
-        tools_div = QFrame()
-        tools_div.setObjectName('toolbarDivider')
-        tools_div.setProperty('toolDivider', True)
-        tools_div.setFrameShape(QFrame.VLine)
-        tools_div.setFixedSize(1, 18)
-        canvas_tools.addWidget(tools_div)
-
-        self._repair_btn.setProperty('compact', True)
-        self._repair_btn.setProperty('role', 'chip')
-        canvas_tools.addWidget(self._repair_btn)
+        self._populate_retouch_rail(canvas_tools)
 
         self._fill_menu_btn = QToolButton()
         self._fill_menu_btn.setText(tr('填色'))
@@ -597,7 +728,6 @@ class EditorPage(QWidget):
         self._fill_menu_btn.setProperty('role', 'chip')
         self._fill_menu_btn.setProperty('menuButton', True)
         self._fill_menu_btn.setPopupMode(QToolButton.InstantPopup)
-        self._fill_menu_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._fill_menu_btn.setToolTip(tr('背景填色与取色选项'))
         self._fill_menu = QMenu(self._fill_menu_btn)
         self._fill_menu.setToolTipsVisible(True)
@@ -607,15 +737,16 @@ class EditorPage(QWidget):
             tr('填黑'), lambda: self._fill_repair_region((0, 0, 0)))
         self._fill_custom_action = self._fill_menu.addAction(
             tr('填色'), lambda: self._fill_repair_region(self._fill_color.getRgb()[:3]))
+        self._fill_ellipse_action = self._fill_menu.addAction(
+            tr('填充椭圆'), lambda: self._fill_repair_region(self._fill_color.getRgb()[:3], ellipse=True))
         self._fill_menu.addSeparator()
         self._fill_color_action = self._fill_menu.addAction(
             tr('选择填充颜色…'), self._choose_fill_color)
-        self._fill_color_action.setToolTip(tr('点击选择颜色，支持 RGB 与十六进制色值。'))
+        self._fill_color_action.setToolTip(tr('选择填充颜色'))
         self._pick_fill_action = self._fill_menu.addAction(tr('图片取色'))
         self._pick_fill_action.setCheckable(True)
         self._pick_fill_action.setToolTip(tr('点击图片取色；Esc 或右键取消，不会修改图片。'))
         self._fill_menu_btn.setMenu(self._fill_menu)
-        canvas_tools.addWidget(self._fill_menu_btn)
 
         self._pick_cancel_btn = QPushButton(tr('取色中 · 取消'))
         self._pick_cancel_btn.setProperty('compact', True)
@@ -623,19 +754,17 @@ class EditorPage(QWidget):
         self._pick_cancel_btn.setToolTip(tr('点击退出图片取色，或按 Esc / 右键取消。'))
         self._pick_cancel_btn.clicked.connect(lambda: self._pick_fill_btn.setChecked(False))
         self._pick_cancel_btn.hide()
-        canvas_tools.addWidget(self._pick_cancel_btn)
 
         self._repair_undo.setProperty('compact', True)
         self._repair_undo.setProperty('role', 'chip')
-        canvas_tools.addWidget(self._repair_undo)
 
         self._fill_white_btn = QPushButton(tr('填白'), self)
         self._fill_white_btn.setToolTip(tr('把框选区域整块填成白色（可撤回）。'))
         self._fill_black_btn = QPushButton(tr('填黑'), self)
         self._fill_black_btn.setToolTip(tr('把框选区域整块填成黑色（可撤回）。'))
         self._fill_color_btn = QPushButton(self)
-        self._fill_color_btn.setAccessibleName(tr('选择填充颜色'))
-        self._fill_color_btn.setToolTip(tr('点击选择颜色，支持 RGB 与十六进制色值。'))
+        self._fill_color_btn.setAccessibleName(tr('绘图颜色'))
+        self._fill_color_btn.setToolTip(tr('绘图颜色'))
         self._fill_color_btn.clicked.connect(self._choose_fill_color)
         self._pick_fill_btn = QPushButton(tr('图片取色'), self)
         self._pick_fill_btn.setCheckable(True)
@@ -649,10 +778,34 @@ class EditorPage(QWidget):
                        self._pick_fill_btn, self._fill_custom_btn):
             button.setProperty('compact', True)
             button.setProperty('role', 'chip')
+        for button in (self._fill_white_btn, self._fill_black_btn, self._fill_custom_btn):
             button.hide()
         self._refresh_fill_color()
-        canvas_layout.addWidget(canvas_tools_frame)
-        canvas_layout.addWidget(self.preview, 1)
+        self._original_compare_row = QWidget(canvas)
+        compare_layout = QHBoxLayout(self._original_compare_row)
+        compare_layout.setContentsMargins(8, 0, 8, 0)
+        caption = QLabel(tr('原图不透明度'))
+        self._original_opacity = QSlider(Qt.Horizontal)
+        self._original_opacity.setAccessibleName(caption.text())
+        caption.setBuddy(self._original_opacity)
+        self._original_opacity.setRange(0, 100)
+        self._original_opacity.setValue(50)
+        self._original_opacity.setMaximumWidth(220)
+        self._original_opacity_value = QLabel('50%')
+        compare_layout.addWidget(caption)
+        compare_layout.addWidget(self._original_opacity, 1)
+        compare_layout.addWidget(self._original_opacity_value)
+        compare_layout.addStretch()
+        self._original_compare_row.hide()
+        self._original_compare_action.toggled.connect(self._toggle_original_comparison)
+        self._original_opacity.valueChanged.connect(self._update_original_opacity)
+        canvas_layout.addWidget(self._original_compare_row)
+        canvas_content = QHBoxLayout()
+        canvas_content.setContentsMargins(0, 0, 0, 0)
+        canvas_content.setSpacing(6)
+        canvas_content.addWidget(canvas_tools_frame, 0, Qt.AlignTop)
+        canvas_content.addWidget(self.preview, 1)
+        canvas_layout.addLayout(canvas_content, 1)
         self.splitter.addWidget(canvas)
 
         self._properties_panel = QFrame()
@@ -674,6 +827,15 @@ class EditorPage(QWidget):
         bubble_bar = QHBoxLayout()
         bubble_bar.setContentsMargins(0, 0, 0, 0)
         bubble_bar.setSpacing(5)
+        self._block_list_toggle = QToolButton()
+        self._block_list_toggle.setObjectName('blockNavBtn')
+        self._block_list_toggle.setProperty('role', 'chip')
+        self._block_list_toggle.setFixedSize(26, 26)
+        self._block_list_toggle.setArrowType(Qt.RightArrow)
+        self._block_list_toggle.setCheckable(True)
+        self._block_list_toggle.setAccessibleName(tr('气泡列表'))
+        self._block_list_toggle.setToolTip(tr('气泡列表'))
+        bubble_bar.addWidget(self._block_list_toggle)
         self._block_counter = QLabel(tr('0 块'))
         self._block_counter.setProperty('muted', True)
         self._block_counter.setFont(ui_font(12, mono=True))
@@ -705,6 +867,12 @@ class EditorPage(QWidget):
         self._restore_bubble_btn.setToolTip(tr('撤销所选气泡的修补与嵌字，恢复处理前的原始像素；可再次恢复处理结果。'))
         self._restore_bubble_btn.clicked.connect(self.toggle_bubble_original)
         bubble_bar.addWidget(self._restore_bubble_btn)
+        self._brush_cancel_btn = QPushButton(tr('退出样式刷'))
+        self._brush_cancel_btn.setProperty('compact', True)
+        self._brush_cancel_btn.setProperty('role', 'chip')
+        self._brush_cancel_btn.clicked.connect(self._stop_style_brush)
+        self._brush_cancel_btn.hide()
+        bubble_bar.addWidget(self._brush_cancel_btn)
         self._bubble_menu_btn = QToolButton()
         self._bubble_menu_btn.setText('⋯')
         self._bubble_menu_btn.setProperty('compact', True)
@@ -726,6 +894,17 @@ class EditorPage(QWidget):
         header_layout.addLayout(bubble_bar)
         inspector_layout.addWidget(inspector_header)
 
+        self._color_controls = QWidget()
+        color_row = QHBoxLayout(self._color_controls)
+        color_row.setContentsMargins(10, 0, 10, 4)
+        color_row.setSpacing(5)
+        color_row.addWidget(self._fill_color_btn)
+        color_row.addWidget(self._pick_fill_btn)
+        color_row.addWidget(self._pick_cancel_btn)
+        color_row.addStretch(1)
+        color_row.addWidget(self._fill_menu_btn)
+        inspector_layout.addWidget(self._color_controls)
+
         inspector_body = QWidget()
         body_layout = QVBoxLayout(inspector_body)
         body_layout.setContentsMargins(10, 6, 10, 6)
@@ -740,7 +919,29 @@ class EditorPage(QWidget):
         self.block_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.block_list.customContextMenuRequested.connect(self._show_block_list_context_menu)
         self.block_list.setItemDelegate(_BlockItemDelegate(self.block_list))
+        self.block_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.block_list.currentRowChanged.connect(self._load_properties)
+        self.block_list.itemSelectionChanged.connect(self._selection_changed)
+        self.block_list.itemClicked.connect(self._brush_list_clicked)
+        self.preview.regions_selected.connect(self._select_blocks)
+        self._copy_style_btn = QPushButton(tr('取样式'), self)
+        self._copy_style_btn.setToolTip(tr('复制当前气泡的字体与排版样式，然后点击或框选目标气泡。'))
+        self._copy_style_btn.clicked.connect(self.copy_style)
+        self._style_brush_btn = QPushButton(tr('样式刷'), self)
+        self._style_brush_btn.setCheckable(True)
+        self._style_brush_btn.setToolTip(tr('点击目标应用样式；Shift 拖动框选，Ctrl 点击多选；Esc 退出。不会复制译文或气泡位置。'))
+        self._undo_style_btn = QPushButton(tr('撤销样式'), self)
+        self._undo_style_btn.clicked.connect(self.undo_style)
+        for button in (self._copy_style_btn, self._style_brush_btn, self._undo_style_btn):
+            button.setProperty('compact', True)
+            button.setProperty('role', 'chip')
+            button.hide()
+        self._brush_escape = QShortcut(QKeySequence('Escape'), self)
+        self._brush_escape.setContext(Qt.WidgetWithChildrenShortcut)
+        self._brush_escape.setEnabled(False)
+        self._brush_escape.activated.connect(self._stop_style_brush)
+        self._style_brush_btn.toggled.connect(self._brush_escape.setEnabled)
+        self._style_brush_btn.toggled.connect(self._sync_style_brush_ui)
         install_list_motion(self.block_list)
         self._inspector_tabs = QTabWidget()
         self._inspector_tabs.setDocumentMode(True)
@@ -754,6 +955,8 @@ class EditorPage(QWidget):
         self._inspector_splitter.setStretchFactor(0, 0)
         self._inspector_splitter.setStretchFactor(1, 1)
         self._inspector_splitter.setSizes([150, 440])
+        self.block_list.hide()
+        self._block_list_toggle.toggled.connect(self._toggle_block_list)
         body_layout.addWidget(self._inspector_splitter, 1)
         inspector_layout.addWidget(inspector_body, 1)
 
@@ -910,14 +1113,7 @@ class EditorPage(QWidget):
         self._reset_transform_btn.setProperty('role', 'chip')
         self._reset_transform_btn.clicked.connect(self._reset_text_transform)
 
-        type_card = QFrame()
-        type_card.setObjectName('inspectorCard')
-        type_layout = QVBoxLayout(type_card)
-        type_layout.setContentsMargins(8, 8, 8, 8)
-        type_layout.setSpacing(6)
-        type_title = QLabel(tr('字体与排版'))
-        type_title.setObjectName('cardTitle')
-        type_layout.addWidget(type_title)
+        type_card, self._font_section_toggle, type_layout = self._inspector_section(tr('字体与排版'))
         font_row = QHBoxLayout()
         font_row.setSpacing(6)
         font_label = QLabel(tr('字体'))
@@ -1027,14 +1223,7 @@ class EditorPage(QWidget):
         self._box_label.setWordWrap(True)
         self._box_label.setProperty('muted', True)
 
-        geo_card = QFrame()
-        geo_card.setObjectName('inspectorCard')
-        geo_layout = QVBoxLayout(geo_card)
-        geo_layout.setContentsMargins(8, 8, 8, 8)
-        geo_layout.setSpacing(5)
-        geo_title = QLabel(tr('位置与蒙版'))
-        geo_title.setObjectName('cardTitle')
-        geo_layout.addWidget(geo_title)
+        geo_card, self._mask_section_toggle, geo_layout = self._inspector_section(tr('位置与蒙版'))
         geo_grid = QGridLayout()
         geo_grid.setContentsMargins(0, 1, 0, 1)
         geo_grid.setHorizontalSpacing(10)
@@ -1124,6 +1313,21 @@ class EditorPage(QWidget):
         self._text_color.color_changed.connect(self._schedule_preview)
         for spin in self._layout_spins():
             spin.valueChanged.connect(self._schedule_preview)
+        style_controls = (
+            (self._style_combo, self._style_combo.currentIndexChanged, ('style', 'font_reference')),
+            (self._size_spin, self._size_spin.valueChanged, ('font_size',)),
+            (self._direction_combo, self._direction_combo.currentIndexChanged, ('direction',)),
+            (self._effect_combo, self._effect_combo.currentIndexChanged, ('text_effect',)),
+            (self._vertical_alignment_combo, self._vertical_alignment_combo.currentIndexChanged, ('vertical_alignment',)),
+            (self._text_color, self._text_color.color_changed, ('text_color',)),
+            (self._text_scale_x, self._text_scale_x.valueChanged, ('text_scale_x',)),
+            (self._text_scale_y, self._text_scale_y.valueChanged, ('text_scale_y',)),
+            (self._text_rotation, self._text_rotation.valueChanged, ('text_rotation',)),
+            (self._outline_width, self._outline_width.valueChanged, ('outline_width',)),
+        )
+        self._style_control_fields = {widget: keys for widget, signal, keys in style_controls}
+        for widget, signal, keys in style_controls:
+            signal.connect(self._note_style_control_changed)
         for widget in (self._outline_width, self._text_scale_x, self._text_scale_y, self._text_rotation):
             widget.valueChanged.connect(self._update_advanced_style_badge)
         self._show_mask.toggled.connect(self._update_region_guide)
@@ -1217,6 +1421,13 @@ class EditorPage(QWidget):
             return
         self._zoom_tool_btn.toggle()
 
+    def _toggle_canvas_zoom_mode(self, enabled):
+        if enabled:
+            self._select_canvas_tool(self._zoom_tool_btn, preserve_selection=True)
+        self.preview.set_zoom_tool(enabled)
+        self._update_region_guide()
+        self._update_repair_controls()
+
     def _sync_strip_action(self, checked):
         self._strip_action.blockSignals(True)
         self._strip_action.setChecked(checked)
@@ -1231,6 +1442,7 @@ class EditorPage(QWidget):
         self._pick_fill_action.blockSignals(True)
         self._pick_fill_action.setChecked(checked)
         self._pick_fill_action.blockSignals(False)
+        self._pick_fill_btn.setVisible(not checked)
         self._pick_cancel_btn.setVisible(bool(checked))
 
     def _sync_quick_size(self, value):
@@ -1256,6 +1468,7 @@ class EditorPage(QWidget):
             else self._favorite_fonts.has_active_slots()
         )
         self._favorite_fonts.setVisible(bool(preferred) and not focused)
+        self._show_favorites_btn.setVisible(not preferred and not focused)
         for action in (self._favorite_bar_action, self._font_menu_show_bar_action):
             action.blockSignals(True)
             action.setChecked(bool(preferred))
@@ -1306,16 +1519,22 @@ class EditorPage(QWidget):
         item = self.block_list.itemAt(pos)
         if item is not None:
             row = self.block_list.row(item)
-            if row != self.block_list.currentRow():
-                self.block_list.setCurrentRow(row)
+            self._focus_context_bubble(row)
         if 0 <= self._loaded_row < len(self.items):
             self._show_bubble_context_menu(self.block_list.viewport().mapToGlobal(pos))
 
     def _show_canvas_bubble_context_menu(self, index, global_pos):
         if not 0 <= index < len(self.items):
             return
-        self._select_block(index)
+        self._focus_context_bubble(index)
         self._show_bubble_context_menu(global_pos)
+
+    def _focus_context_bubble(self, index):
+        # Right-clicking an existing member keeps the batch selection and never paints.
+        if index in self.selected_blocks():
+            self.block_list.setCurrentRow(index, QItemSelectionModel.NoUpdate)
+        else:
+            self.block_list.setCurrentRow(index)
 
     def _show_bubble_context_menu(self, global_pos):
         if not 0 <= self._loaded_row < len(self.items):
@@ -1348,6 +1567,21 @@ class EditorPage(QWidget):
         hollow_act.setEnabled(editable)
         reset_act = menu.addAction(tr('重置文字变形'), self._reset_text_transform)
         reset_act.setEnabled(editable)
+        menu.addSeparator()
+        style_copy = menu.addAction(tr('取样式'), self.copy_style)
+        style_copy.setEnabled(editable)
+        rows = self.selected_blocks() or ([self._loaded_row] if selected else [])
+        paste_style = menu.addAction(tr('应用样式到所选气泡'), self._paste_selected_style)
+        paste_style.setEnabled(ready and self._style_clipboard is not None
+                               and any(not self.items[row].get('restore_original') for row in rows))
+        paste_style.setToolTip(tr('仅应用字体与排版；保留译文和位置，跳过已还原原图的气泡。'))
+        brush_style = menu.addAction(tr('样式刷'))
+        brush_style.setCheckable(True)
+        brush_style.setChecked(self._style_brush_btn.isChecked())
+        brush_style.setEnabled(ready and self._style_clipboard is not None)
+        brush_style.toggled.connect(self._style_brush_btn.setChecked)
+        undo_style = menu.addAction(tr('撤销样式'), self.undo_style)
+        undo_style.setEnabled(ready and bool(self._style_history))
         menu.addSeparator()
         link_act = menu.addAction(tr('关联原图…'), self.link_original)
         link_act.setEnabled(ready)
@@ -1469,6 +1703,12 @@ class EditorPage(QWidget):
             return
         self._sync_inspector_split()
 
+    def _toggle_block_list(self, expanded):
+        self._block_list_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.block_list.setVisible(expanded)
+        if expanded:
+            self._sync_inspector_split()
+
     def _sync_inspector_split(self):
         compact_h = self.height() < 680
         very_short = self.height() < 500
@@ -1491,6 +1731,8 @@ class EditorPage(QWidget):
             self._inspector_spacer.setVisible(compact_h)
             self._text_input.setMinimumHeight(42 if very_short else 72 if compact_h else 88)
         self._inspector_splitter.setHandleWidth(4 if very_short else 6)
+        if self.block_list.isHidden():
+            return
         self.block_list.setMinimumHeight(38 if very_short else 68 if compact_h else 104)
         total = sum(self._inspector_splitter.sizes())
         if total <= 0:
@@ -1524,7 +1766,9 @@ class EditorPage(QWidget):
         if not hasattr(self, '_block_counter'):
             return
         total = len(self.items)
-        if total and 0 <= self._loaded_row < total:
+        if len(self.selected_blocks()) > 1:
+            self._block_counter.setText(tr('已选 {_0} / {_1}', _0=len(self.selected_blocks()), _1=total))
+        elif total and 0 <= self._loaded_row < total:
             self._block_counter.setText(tr('{_0} / {_1}', _0=self._loaded_row + 1, _1=total))
         elif total:
             self._block_counter.setText(tr('{_0} 块', _0=total))
@@ -1604,6 +1848,9 @@ class EditorPage(QWidget):
         for action in (self._font_library_action, self._import_font_action, self._add_favorite_action):
             action.setEnabled(active)
         self._show_mask.setEnabled(enabled)
+        self._copy_style_btn.setEnabled(enabled and not restored)
+        self._style_brush_btn.setEnabled(enabled and self._style_clipboard is not None)
+        self._undo_style_btn.setEnabled(enabled and bool(self._style_history))
         self._update_vertical_alignment_enabled()
         self._update_repair_controls()
 
@@ -1776,6 +2023,16 @@ class EditorPage(QWidget):
         return item
 
     def eventFilter(self, watched, event):
+        if event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress) and self._history_has_focus(watched):
+            redo = event.matches(QKeySequence.StandardKey.Redo)
+            if redo or event.matches(QKeySequence.StandardKey.Undo):
+                if event.type() == QEvent.KeyPress:
+                    if redo:
+                        self.redo_edit()
+                    else:
+                        self.undo_edit()
+                event.accept()
+                return True
         if (event.type() == QEvent.KeyPress and Qt.Key_1 <= event.key() <= Qt.Key_9
                 and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)
                 and self._font_hotkeys_available()):
@@ -1794,6 +2051,22 @@ class EditorPage(QWidget):
         elif event.type() == QEvent.WindowDeactivate:
             self.preview.set_space_pan(False)
         return super().eventFilter(watched, event)
+
+    def _history_has_focus(self, watched):
+        if not self.isVisible() or not isinstance(watched, QWidget):
+            return False
+        if QApplication.activeModalWidget() is not None:
+            return False
+        dialog_target = getattr(self._text_dialog, 'target', None)
+        if watched is self._text_input or watched is dialog_target:
+            return True
+        if watched is not self and not self.isAncestorOf(watched):
+            return False
+        # Leave other input fields, such as the font search, with their native history.
+        if isinstance(watched, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox)):
+            return False
+        canvas = self.preview._label
+        return canvas._region_drag is None and canvas._brush_button == Qt.NoButton
 
     def _font_hotkeys_available(self):
         focus = QApplication.focusWidget()
@@ -1952,9 +2225,15 @@ class EditorPage(QWidget):
         self._thumbnail_loader.request([])
         self._requesting_page = False
         self._repair_history.clear()
+        self._repair_redo.clear()
+        self._edit_history.clear()
+        self._original_compare_action.setChecked(False)
         self._repair_box = None
-        self._repair_mode.setChecked(False)
+        self._exit_retouch_tools()
         self._add_bubble_btn.setChecked(False)
+        self._style_history.clear()
+        self._pending_style_keys.clear()
+        self._style_brush_btn.setChecked(False)
         self.output_path = self.cleaned_path = self.layout_path = None
         self.items = []
         self._loaded_row = -1
@@ -2084,9 +2363,16 @@ class EditorPage(QWidget):
         self._page_jobs.invalidate()
         self._preview_timer.stop()
         self._repair_history.clear()
+        self._repair_redo.clear()
+        self._edit_history.clear()
+        self._original_compare_action.setChecked(False)
         self._repair_box = None
-        self._repair_mode.setChecked(False)
+        self._exit_retouch_tools()
+        self._add_bubble_btn.setChecked(False)
         self._edit_revision = 0
+        self._style_history.clear()
+        self._pending_style_keys.clear()
+        self._style_brush_btn.setChecked(False)
         self._loading = True
         self._loaded_row = -1
         self._row_dirty = False
@@ -2175,6 +2461,25 @@ class EditorPage(QWidget):
                 self._original_image = source.convert('RGB')
         return self._original_image
 
+    def _toggle_original_comparison(self, enabled):
+        if enabled:
+            from PIL.ImageQt import ImageQt
+
+            try:
+                self._original_compare_pixmap = QPixmap.fromImage(ImageQt(self._get_original_image()))
+            except (ValueError, OSError) as exc:
+                self._original_compare_action.setChecked(False)
+                self._status.setText(str(exc))
+                return
+        else:
+            self._original_compare_pixmap = None
+        self._original_compare_row.setVisible(enabled)
+        self._update_original_opacity(self._original_opacity.value())
+
+    def _update_original_opacity(self, value):
+        self._original_opacity_value.setText(f'{value}%')
+        self.preview.set_original_overlay(self._original_compare_pixmap, value)
+
     def link_original(self):
         if self._cleaned_image is None or self._repair_worker is not None or self._export_worker is not None:
             return False
@@ -2193,6 +2498,9 @@ class EditorPage(QWidget):
                 raise ValueError(tr('原图与当前页面尺寸不一致，无法无损还原。'))
             save_original(self.output_path, original)
             self._original_image = original
+            if self._original_compare_action.isChecked():
+                self._toggle_original_comparison(True)
+            self._update_repair_controls()
             self._layer_cache.clear()
             if any(item.get('restore_original') for item in self.items):
                 self._dirty = self._preview_dirty = True
@@ -2214,6 +2522,7 @@ class EditorPage(QWidget):
             spin.interpretText()
         self._store_properties()
         item = self.items[self._loaded_row]
+        before = {self._loaded_row: deepcopy(item)}
         restored = bool(item.get('restore_original'))
         if not restored:
             if find_original(self.output_path) is None and self._original_image is None:
@@ -2231,6 +2540,7 @@ class EditorPage(QWidget):
         self._layer_cache.pop(self._loaded_row, None)
         self._dirty = self._preview_dirty = True
         self._edit_revision += 1
+        self._record_item_edit(before)
         self._refresh_block_item(self._loaded_row)
         self._refresh_page_dirty_label()
         self._set_editable(True)
@@ -2241,6 +2551,92 @@ class EditorPage(QWidget):
                              else tr('此气泡已还原为原图 · 未保存，点击保存图片后保留。'))
         return True
 
+    def _build_edit_history_actions(self):
+        self._undo_edit_action = QAction(tr('撤回修改'), self)
+        self._redo_edit_action = QAction(tr('重做修改'), self)
+        self._undo_edit_action.triggered.connect(self.undo_edit)
+        self._redo_edit_action.triggered.connect(self.redo_edit)
+        self._update_edit_history_actions()
+
+    def _update_edit_history_actions(self):
+        if not hasattr(self, '_undo_edit_action'):
+            return
+        ready = self._can_edit_background()
+        self._undo_edit_action.setEnabled(ready and bool(self._row_dirty or self._edit_history.undo_stack))
+        self._redo_edit_action.setEnabled(ready and not self._row_dirty and bool(self._edit_history.redo_stack))
+
+    def _record_item_edit(self, before, *, previous_styles=None):
+        after = {row: self.items[row] for row in before}
+        changed = {row: item for row, item in before.items() if item != after[row]}
+        if changed:
+            self._edit_history.record(
+                PageEdit(items=changed, styles=previous_styles),
+                PageEdit(items={row: deepcopy(after[row]) for row in changed},
+                         styles=tuple(self._style_history) if previous_styles is not None else None))
+        self._update_edit_history_actions()
+
+    def undo_edit(self):
+        return self._apply_edit_history(redo=False)
+
+    def redo_edit(self):
+        return self._apply_edit_history(redo=True)
+
+    def _apply_edit_history(self, *, redo):
+        if not self._can_edit_background():
+            return False
+        self._commit_spin_inputs()
+        self._store_properties()
+        state = self._edit_history.take(redo=redo)
+        if state is None:
+            return False
+        self._preview_timer.stop()
+        if state.pixels is not None:
+            box, pixels = state.pixels
+            self._cleaned_image.paste(pixels, box)
+            self._layer_cache.clear()
+        if state.repairs is not None:
+            state.repairs.apply(self._repair_history, self._repair_redo)
+        if state.styles is not None:
+            self._style_history[:] = state.styles
+            self._undo_style_btn.setEnabled(bool(self._style_history))
+        if state.items:
+            self._restore_history_items(state.items)
+        if state.items:
+            self._edit_revision += 1
+        self._dirty = self._edit_history.dirty
+        self._preview_dirty = True
+        self._refresh_page_dirty_label()
+        self._update_repair_controls()
+        if self.apply_changes():
+            self._status.setText(tr('已重做一次修改。') if redo else tr('已撤回一次修改。'))
+        return True
+
+    def _restore_history_items(self, changes):
+        current = self._loaded_row
+        blocked = self.block_list.blockSignals(True)
+        try:
+            for row, item in changes.items():
+                if item is None:
+                    self.items.pop(row)
+                    self.block_list.takeItem(row)
+                elif row == len(self.items):
+                    self.items.append(deepcopy(item))
+                    self.block_list.addItem(QListWidgetItem())
+                else:
+                    self.items[row] = deepcopy(item)
+                self._layer_cache.pop(row, None)
+                self._refresh_block_item(row)
+            if current >= len(self.items):
+                current = len(self.items) - 1
+            elif current < 0 and self.items:
+                current = 0
+            if self.block_list.currentRow() != current:
+                self.block_list.setCurrentRow(current)
+        finally:
+            self.block_list.blockSignals(blocked)
+        self._load_properties(current)
+        self._refresh_block_counter()
+
     def _mark_dirty(self):
         if self._loading or not self.items:
             return
@@ -2250,6 +2646,7 @@ class EditorPage(QWidget):
         self._preview_dirty = True
         self._status.setText(tr('● 未保存修改 · {_0}', _0=self.output_path.name))
         self._refresh_page_dirty_label()
+        self._update_edit_history_actions()
 
     def _insert_line_break(self):
         if self._loaded_row < 0:
@@ -2259,7 +2656,7 @@ class EditorPage(QWidget):
 
     def open_text_editor(self):
         """F2 / 全屏编辑: one bubble, a roomy source and target side by side."""
-        if not 0 <= self._loaded_row < len(self.items):
+        if not self._text_input.isEnabled() or not 0 <= self._loaded_row < len(self.items):
             return None
         from .text_editor_dialog import TextEditorDialog
         if self._text_dialog is None:
@@ -2274,7 +2671,7 @@ class EditorPage(QWidget):
         return self._text_dialog
 
     def _apply_dialog_text(self, text):
-        if self._loading or self._text_input.toPlainText() == text:
+        if self._loading or not self._text_input.isEnabled() or self._text_input.toPlainText() == text:
             return
         self._text_input.setPlainText(text)
 
@@ -2329,11 +2726,18 @@ class EditorPage(QWidget):
         return [left, top, left + width, top + height]
 
     def _update_region_guide(self):
+        masked = self._paint_tool.isChecked() or any(tool.isChecked() for tool in self._mask_tools)
+        rectangular = any(tool.isChecked() for tool in self._rectangle_tools)
+        has_selection = self._repair_box is not None
+        self.preview.set_selected_regions(self.selected_blocks())
         self.preview.set_regions(
             [(index, tuple(self._mask_box(item))) for index, item in enumerate(self.items)],
-            visible=self._show_mask.isChecked() and not self._repair_mode.isChecked())
-        if self._repair_mode.isChecked():
-            self.preview.set_region(self._repair_box, editable=self._repair_box is not None)
+            visible=self._show_mask.isChecked() and not (rectangular or masked))
+        if rectangular or (has_selection and self._repair_mask is None):
+            self.preview.set_region(self._repair_box, editable=rectangular and has_selection)
+            return
+        if masked or has_selection:
+            self.preview.set_region(None)
             return
         box = None
         if 0 <= self._loaded_row < len(self.items):
@@ -2345,19 +2749,152 @@ class EditorPage(QWidget):
         if restored:
             box = list(self.items[self._loaded_row]['box'][:4])
             self._box_label.setText(tr('原图区域：{_0}', _0=', '.join(map(str, box))))
-        self.preview.set_region(box if self._show_mask.isChecked() else None, editable=box is not None and not restored)
+        self.preview.set_region(box if self._show_mask.isChecked() else None,
+                                editable=box is not None and not restored and len(self.selected_blocks()) <= 1
+                                and not self._style_brush_btn.isChecked())
 
     def _select_block(self, index):
         """A click on a box in the canvas is the same as picking it in the list."""
-        if not 0 <= index < len(self.items) or index == self._loaded_row:
+        if not 0 <= index < len(self.items):
+            return
+        if self._style_brush_btn.isChecked():
+            self.block_list.setCurrentRow(index)
+            self.paste_style([index])
             return
         self.block_list.setCurrentRow(index)
         item = self.block_list.item(index)
         if item is not None:
             self.block_list.scrollToItem(item, QAbstractItemView.PositionAtCenter)
 
+    def selected_blocks(self):
+        return sorted(self.block_list.row(item) for item in self.block_list.selectedItems())
+
+    def _selection_changed(self):
+        if self._loading or not hasattr(self, '_show_mask'):
+            return
+        rows = self.selected_blocks()
+        if rows and self._loaded_row not in rows:
+            self.block_list.setCurrentRow(rows[0], QItemSelectionModel.NoUpdate)
+        self._refresh_block_counter()
+        self._update_region_guide()
+        if len(rows) > 1:
+            self._status.setText(tr('已选 {_0} 个气泡：排版修改应用到所选，译文和位置单独保留。', _0=len(rows)))
+
+    def _select_blocks(self, indices, mode='replace'):
+        self._store_properties()
+        rows = set(self.selected_blocks()) if mode in ('toggle', 'add') else set()
+        targets = {int(index) for index in indices if 0 <= int(index) < len(self.items)}
+        rows = rows ^ targets if mode == 'toggle' else rows | targets
+        blocked = self.block_list.blockSignals(True)
+        try:
+            for row in range(self.block_list.count()):
+                self.block_list.item(row).setSelected(row in rows)
+            if rows:
+                self.block_list.setCurrentRow(min(rows), QItemSelectionModel.NoUpdate)
+        finally:
+            self.block_list.blockSignals(blocked)
+        if rows:
+            self._load_properties(min(rows))
+        self._selection_changed()
+        if self._style_brush_btn.isChecked() and rows:
+            self.paste_style(sorted(rows))
+
+    def _note_style_change(self, keys):
+        if self._loading or self._loaded_row < 0:
+            return
+        if not self._pending_style_keys:
+            self._pending_style_rows = self.selected_blocks()
+        self._pending_style_keys.update(keys)
+
+    def _note_style_control_changed(self, *_args):
+        self._note_style_change(self._style_control_fields.get(self.sender(), ()))
+
+    def _stop_style_brush(self):
+        self._style_brush_btn.setChecked(False)
+        self.preview.cancel_region_drag()
+
+    def _sync_style_brush_ui(self, enabled):
+        self._brush_cancel_btn.setVisible(enabled)
+        self._restore_bubble_btn.setVisible(not enabled)
+        if enabled:
+            self._select_canvas_tool(self._style_brush_btn)
+        self._update_region_guide()
+
+    def _paste_selected_style(self):
+        return self.paste_style(self.selected_blocks() or [self._loaded_row])
+
+    def _brush_list_clicked(self, *_args):
+        if self._style_brush_btn.isChecked():
+            self.paste_style()
+
+    def _remember_style_change(self, before):
+        changed = {row: item for row, item in before.items()
+                   if lettering_style(item) != lettering_style(self.items[row])}
+        if changed:
+            self._style_history.append(changed)
+            self._style_history = self._style_history[-20:]
+            self._undo_style_btn.setEnabled(True)
+
+    def copy_style(self):
+        if not 0 <= self._loaded_row < len(self.items) or self.items[self._loaded_row].get('restore_original'):
+            return False
+        self._store_properties()
+        self._style_clipboard = lettering_style(self.items[self._loaded_row])
+        self._style_brush_btn.setEnabled(True)
+        self._style_brush_btn.setChecked(True)
+        self._status.setText(tr('已取样式，点击或框选目标气泡；Esc 退出样式刷。'))
+        return True
+
+    def paste_style(self, rows=None):
+        if self._style_clipboard is None or self.page_io_busy or self._save_jobs.busy or self._repair_worker is not None or self._export_worker is not None:
+            return False
+        self._store_properties()
+        rows = self.selected_blocks() if rows is None else rows
+        before = {row: deepcopy(self.items[row]) for row in rows if 0 <= row < len(self.items)}
+        previous_styles = tuple(self._style_history)
+        for row in before:
+            apply_lettering_style(self.items[row], self._style_clipboard)
+        self._remember_style_change(before)
+        if not any(lettering_style(self.items[row]) != lettering_style(item) for row, item in before.items()):
+            return False
+        self._record_item_edit(before, previous_styles=previous_styles)
+        self._finish_style_edit()
+        return True
+
+    def _finish_style_edit(self):
+        self._edit_revision += 1
+        self._dirty = self._preview_dirty = True
+        self._row_dirty = False
+        self._refresh_page_dirty_label()
+        for row in self.selected_blocks():
+            self._refresh_block_item(row)
+        if self._loaded_row >= 0:
+            self._load_properties(self._loaded_row)
+        self.apply_changes()
+
+    def undo_style(self):
+        self._store_properties()
+        if not self._style_history or self.page_io_busy or self._save_jobs.busy or self._repair_worker is not None or self._export_worker is not None:
+            return False
+        previous_styles = tuple(self._style_history)
+        before = self._style_history.pop()
+        current = {row: deepcopy(self.items[row]) for row in before if row < len(self.items)}
+        for row, previous in before.items():
+            if row >= len(self.items):
+                continue
+            for key in (*STYLE_DEFAULTS, 'manual_layout', 'rendered_font_size'):
+                if key in previous:
+                    self.items[row][key] = deepcopy(previous[key])
+                else:
+                    self.items[row].pop(key, None)
+            self._refresh_block_item(row)
+        self._record_item_edit(current, previous_styles=previous_styles)
+        self._finish_style_edit()
+        self._undo_style_btn.setEnabled(bool(self._style_history))
+        return True
+
     def _resize_region_from_canvas(self, box):
-        if self._repair_mode.isChecked():
+        if any(tool.isChecked() for tool in self._rectangle_tools):
             self._repair_box = tuple(box) if box is not None else None
             self._update_region_guide()
             self._update_repair_controls()
@@ -2379,13 +2916,9 @@ class EditorPage(QWidget):
         self._schedule_preview()
 
     def _toggle_bubble_creation(self, enabled):
-        self._pick_fill_btn.setChecked(False)
         enabled = bool(enabled)
-        if enabled and self._repair_mode.isChecked():
-            self._repair_mode.blockSignals(True)
-            self._repair_mode.setChecked(False)
-            self._repair_mode.blockSignals(False)
-            self._toggle_repair_mode(False)
+        if enabled:
+            self._select_canvas_tool(self._add_bubble_btn)
         self.preview.set_bubble_creation(enabled)
         if enabled:
             self._status.setText(tr('在画布拖动矩形添加气泡框，添加后可直接输入译文。'))
@@ -2429,6 +2962,7 @@ class EditorPage(QWidget):
         }
         self.items.append(item)
         index = len(self.items) - 1
+        self._record_item_edit({index: None})
         block = QListWidgetItem(self._block_label(index))
         block.setData(Qt.UserRole + 2, self._block_payload(index))
         block.setToolTip(tr('手动添加的气泡框，输入译文后即可嵌字。'))
@@ -2445,6 +2979,10 @@ class EditorPage(QWidget):
         if not self._row_dirty or self._loaded_row < 0 or self._loaded_row >= len(self.items):
             return
         item = self.items[self._loaded_row]
+        keys = set(self._pending_style_keys)
+        rows = list(self._pending_style_rows)
+        before = {row: deepcopy(self.items[row]) for row in dict.fromkeys([self._loaded_row, *rows])}
+        previous_styles = tuple(self._style_history) if keys else None
         if self._font_choice_dirty:
             choice = self._style_combo.currentData()
             if choice in STYLE_LABELS:
@@ -2466,8 +3004,19 @@ class EditorPage(QWidget):
                     text_scale_y=self._text_scale_y.value() / 100,
                     text_rotation=self._text_rotation.value(),
                     outline_width=None if self._outline_width.value() < 0 else self._outline_width.value())
+        if keys:
+            old_style, new_style = lettering_style(before[self._loaded_row]), lettering_style(item)
+            patch = {key: new_style[key] for key in keys if old_style[key] != new_style[key]}
+            for row in rows:
+                if row != self._loaded_row:
+                    apply_lettering_style(self.items[row], patch)
+                    self._refresh_block_item(row)
+            self._remember_style_change(before)
+        self._pending_style_keys.clear()
+        self._pending_style_rows = []
         self._refresh_block_item(self._loaded_row)
         self._row_dirty = False
+        self._record_item_edit(before, previous_styles=previous_styles)
 
     def _load_properties(self, row):
         self.preview.cancel_region_drag()
@@ -2485,6 +3034,7 @@ class EditorPage(QWidget):
             self._store_properties()
         self._loading = True
         self._loaded_row = row
+        self._pending_style_keys.clear()
         item = self.items[row]
         self._source_text.setFont(ui_font(japanese=item.get('source_language', 'ja') == 'ja'))
         self._source_text.setPlainText(str(item.get('source_text', '')))
@@ -2571,10 +3121,26 @@ class EditorPage(QWidget):
 
     def _update_repair_controls(self):
         busy = self._repair_worker is not None
-        ready = (self._cleaned_image is not None and not busy and self._export_worker is None
-                 and not self._save_jobs.busy and not self._requesting_page
-                 and not self._indexing and not self._import_jobs.busy)
-        self._repair_mode.setEnabled(ready)
+        ready = self._can_edit_background()
+        self._update_edit_history_actions()
+        self._rectangle_tool.setEnabled(ready)
+        self._halftone_tool.setEnabled(ready)
+        self._text_tool.setEnabled(ready and bool(self.items))
+        self._brush_tool.setEnabled(ready)
+        self._paint_tool.setEnabled(ready)
+        self._wand_tool.setEnabled(ready)
+        self._lasso_tool.setEnabled(ready)
+        self._brush_size_action.setEnabled(ready)
+        self._paint_opacity_action.setEnabled(ready)
+        self._wand_tolerance_action.setEnabled(ready)
+        self._clear_selection_action.setEnabled(ready and self._repair_box is not None)
+        self._auto_rectangle_action.setEnabled(ready and not self._halftone_tool.isChecked())
+        drawing = ready and any(tool.isChecked() for tool in self._stroke_tools)
+        self.preview.set_retouch_tools(text=ready and self._text_tool.isChecked(),
+                                      brush_diameter=self._brush_diameter if drawing else 0,
+                                      wand=ready and self._wand_tool.isChecked(),
+                                      lasso=ready and self._lasso_tool.isChecked())
+        self._sync_freehand_ink()
         self._favorite_fonts.set_apply_enabled(ready and self._style_combo.isEnabled())
         self._add_bubble_btn.setEnabled(ready)
         if not ready and self._add_bubble_btn.isChecked():
@@ -2588,9 +3154,11 @@ class EditorPage(QWidget):
                 protected = intersects_restored_region(self._repair_box, self.items, self._cleaned_image.size)
             except (ValueError, KeyError, TypeError, OSError):
                 protected = True
-        self._repair_btn.setEnabled(ready and self._repair_box is not None and not protected)
-        self._repair_btn.setToolTip(tr('选区包含已还原气泡，请先恢复该气泡的处理结果再修补。') if protected else '')
-        fills_enabled = ready and self._repair_box is not None and not protected
+        has_selection = ready and self._repair_box is not None and not protected and not self._halftone_tool.isChecked()
+        self._repair_btn.setEnabled(has_selection)
+        self._repair_btn.setToolTip(tr('选区包含已还原气泡，请先恢复该气泡的处理结果再修补。')
+                                    if protected else tr('修补选区'))
+        fills_enabled = has_selection and (self._repair_mask is None or self._repair_mask_fillable)
         self._fill_white_btn.setEnabled(fills_enabled)
         self._fill_black_btn.setEnabled(fills_enabled)
         self._fill_custom_btn.setEnabled(fills_enabled)
@@ -2600,6 +3168,7 @@ class EditorPage(QWidget):
         self._fill_white_action.setEnabled(fills_enabled)
         self._fill_black_action.setEnabled(fills_enabled)
         self._fill_custom_action.setEnabled(fills_enabled)
+        self._fill_ellipse_action.setEnabled(fills_enabled and self._rectangle_tool.isChecked())
         self._fill_color_action.setEnabled(ready)
         self._pick_fill_action.setEnabled(ready)
         if not ready:
@@ -2620,9 +3189,11 @@ class EditorPage(QWidget):
         self._bubble_menu_btn.setEnabled(ready and selected)
         self._link_original_btn.setEnabled(ready)
         self._link_original_action.setEnabled(ready)
-        can_restore = (selected and not self.items[self._loaded_row].get('restore_original')
-                       and (self._original_image is not None or find_original(self.output_path) is not None))
+        has_original = ready and (self._original_image is not None or find_original(self.output_path) is not None)
+        can_restore = selected and not self.items[self._loaded_row].get('restore_original') and has_original
+        self._original_compare_action.setEnabled(has_original)
         self._repair_undo.setEnabled(ready and (bool(self._repair_history) or can_restore))
+        self._repair_redo_action.setEnabled(ready and (bool(self._repair_redo) or self._has_background_redo()))
         self._save_btn.setEnabled(ready)
         page_list_busy = (busy or self._export_worker is not None or self.page_io_busy)
         self.page_list.setEnabled(not page_list_busy)
@@ -2630,19 +3201,170 @@ class EditorPage(QWidget):
         self._clear_pages_btn.setEnabled(not page_list_busy and self.page_list.count() > 0)
         self.preview.setEnabled(not busy)
 
-    def _toggle_repair_mode(self, enabled):
-        self._pick_fill_btn.setChecked(False)
-        if enabled and self._add_bubble_btn.isChecked():
-            self._add_bubble_btn.blockSignals(True)
-            self._add_bubble_btn.setChecked(False)
-            self._add_bubble_btn.blockSignals(False)
-            self._toggle_bubble_creation(False)
-        self.preview.set_region_creation(enabled)
+    def _toggle_rectangle_tool(self, enabled):
+        tool = self.sender()
+        if enabled:
+            self._select_canvas_tool(tool)
+        self.preview.set_region_creation(any(action.isChecked() for action in self._rectangle_tools),
+                                         restore=self._rectangle_tool.isChecked())
         self._repair_box = None
         self._update_region_guide()
         self._update_repair_controls()
         if enabled:
-            self._status.setText(tr('在画布拖动框选背景，再修补或填色；可自选颜色或从图片取色。'))
+            self.preview._label.setFocus(Qt.OtherFocusReason)
+            self._status.setText(tool.toolTip())
+
+    def _on_rectangle_selected(self):
+        if self._halftone_tool.isChecked():
+            self._add_halftone()
+        elif self._auto_rectangle_action.isChecked() and self._repair_btn.isEnabled():
+            self._start_background_repair()
+
+    def _select_canvas_tool(self, active, *, preserve_selection=False):
+        """End the other gestures before enabling a new canvas tool."""
+        box, mask, fillable = self._repair_box, self._repair_mask, self._repair_mask_fillable
+        for control in (*self._retouch_actions, self._add_bubble_btn, self._zoom_tool_btn,
+                        self._style_brush_btn, self._pick_fill_btn):
+            if control is not active:
+                control.setChecked(False)
+        self.preview.cancel_region_drag()
+        if preserve_selection and box is not None:
+            self._set_mask_selection(box, mask, fillable=fillable)
+        elif self._repair_box is not None or self._repair_mask is not None:
+            self._clear_retouch_selection()
+        self._update_region_guide()
+
+    def _exit_retouch_tools(self):
+        for tool in self._retouch_actions:
+            tool.setChecked(False)
+
+    def _toggle_retouch_tool(self, checked):
+        tool = self.sender()
+        if checked:
+            self._select_canvas_tool(tool)
+        elif tool in self._mask_tools:
+            self._clear_brush_selection()
+        self._update_region_guide()
+        self._update_repair_controls()
+        if checked:
+            self.preview._label.setFocus(Qt.OtherFocusReason)
+            self._status.setText(tool.toolTip())
+
+    def _edit_canvas_text(self, index):
+        if self._text_tool.isEnabled() and self._text_tool.isChecked():
+            self._select_block(index)
+            self.open_text_editor()
+
+    def _choose_brush_size(self):
+        size, accepted = QInputDialog.getInt(self, tr('精修工具'), tr('画笔直径（原图 px）'),
+                                            self._brush_diameter, 4, 200)
+        if accepted:
+            self._brush_diameter = size
+            self._update_repair_controls()
+            if any(tool.isChecked() for tool in self._stroke_tools):
+                self.preview._label.setFocus(Qt.OtherFocusReason)
+
+    def _clear_brush_selection(self):
+        if self._repair_mask is not None:
+            self._set_mask_selection(None, None)
+
+    def _clear_retouch_selection(self):
+        self._set_mask_selection(None, None)
+        self._update_region_guide()
+
+    def _choose_wand_tolerance(self):
+        value, accepted = QInputDialog.getInt(self, tr('魔棒选区'), tr('颜色容差（0–255）'),
+                                              self._wand_tolerance, 0, 255)
+        if accepted:
+            self._wand_tolerance = value
+
+    def _choose_paint_opacity(self):
+        opacity, accepted = QInputDialog.getInt(
+            self, tr('画笔不透明度'), tr('不透明度（%）'), self._paint_opacity, 1, 100,
+        )
+        if accepted:
+            self._paint_opacity = opacity
+            self._sync_freehand_ink()
+
+    def _sync_freehand_ink(self):
+        ink = None
+        if self._paint_tool.isEnabled() and self._paint_tool.isChecked():
+            ink = QColor(self._fill_color)
+            ink.setAlpha(round(255 * self._paint_opacity / 100))
+        self.preview.set_paint_ink(ink)
+
+    def _select_with_wand(self, seed):
+        if self._wand_tool.isEnabled() and self._wand_tool.isChecked():
+            self._set_mask_selection(*connected_color_mask(
+                self._cleaned_image, seed, self._wand_tolerance), fillable=True)
+
+    def _select_with_lasso(self, points):
+        if not self._lasso_tool.isEnabled() or not self._lasso_tool.isChecked():
+            return
+        box, mask = lasso_selection(points, self._cleaned_image.size)
+        if box is not None:
+            self._set_mask_selection(box, mask, fillable=True)
+
+    def _accept_repair_stroke(self, points, diameter, erase):
+        if self._paint_tool.isChecked() and self._paint_tool.isEnabled():
+            if erase:
+                self._accept_fill_color(QColor(*self._cleaned_image.getpixel(points[-1])))
+                return
+            box, mask = paint_stroke(None, None, points, diameter, self._cleaned_image.size)
+            if self._paint_opacity < 100:
+                mask = mask.point([round(value * self._paint_opacity / 100) for value in range(256)])
+            self._fill_repair_selection(
+                box, self._fill_color.getRgb()[:3], mask, status=tr('已添加笔迹 · 未保存，可撤回。'),
+            )
+            return
+        if not self._brush_tool.isEnabled() or not self._brush_tool.isChecked():
+            return
+        self._set_mask_selection(*paint_stroke(
+            self._repair_box, self._repair_mask, points, diameter, self._cleaned_image.size, erase))
+
+    def _set_mask_selection(self, box, mask, *, fillable=False):
+        from PIL import Image
+        from PIL.ImageQt import ImageQt
+
+        self._repair_box, self._repair_mask = box, mask
+        self._repair_mask_fillable = mask is not None and fillable
+        overlay = None
+        if mask is not None:
+            tint = Image.new('RGBA', mask.size, color('guide'))
+            tint.putalpha(mask.point(lambda value: 104 if value else 0))
+            overlay = box, ImageQt(tint)
+        self.preview.set_brush_overlay(overlay)
+        self._update_repair_controls()
+
+    def _restore_rectangle(self, box):
+        if not self._rectangle_tool.isChecked() or not self._rectangle_tool.isEnabled():
+            return
+        try:
+            original = (self._get_original_image() if self._original_image is not None
+                        or find_original(self.output_path) is not None else None)
+        except (ValueError, OSError) as error:
+            self._status.setText(tr('还原失败：{_0}', _0=error))
+            return
+        before = self._cleaned_image.crop(box)
+        if original is not None:
+            restored = original.crop(box)
+        else:
+            # Older projects can still restore the part touched by this session's repairs.
+            restored = before.copy()
+            for bounds, pixels, *_ in reversed(self._repair_history):
+                left, top = max(box[0], bounds[0]), max(box[1], bounds[1])
+                right, bottom = min(box[2], bounds[2]), min(box[3], bounds[3])
+                if left < right and top < bottom:
+                    patch = pixels.crop((left - bounds[0], top - bounds[1],
+                                         right - bounds[0], bottom - bounds[1]))
+                    restored.paste(patch, (left - box[0], top - box[1]))
+        if before.tobytes() == restored.tobytes():
+            hint = ('选区内没有可恢复的背景改动。' if original is not None or self._repair_history
+                    else '缺少处理前原图，请先关联原图。')
+            self._status.setText(tr(hint))
+            return
+        if self.apply_changes():
+            self._apply_background_patch(box, restored, tr('选区背景已恢复 · 未保存，可撤回修补。'))
 
     def _refresh_fill_color(self):
         swatch = QPixmap(18, 18)
@@ -2650,20 +3372,18 @@ class EditorPage(QWidget):
         painter = QPainter(swatch)
         painter.setPen(QColor(color('ruleStrong')))
         painter.setBrush(self._fill_color)
-        painter.drawRoundedRect(1, 1, 16, 16, 3, 3)
+        painter.drawEllipse(1, 1, 16, 16)
         painter.end()
         icon = QIcon(swatch)
         hex_color = self._fill_color.name().upper()
         self._fill_color_btn.setIcon(icon)
         self._fill_color_btn.setText(hex_color)
-        self._fill_menu_btn.setIcon(icon)
         self._fill_custom_action.setIcon(icon)
         self._fill_custom_action.setText(tr('用当前色填充 ({color})', color=hex_color))
 
     def _choose_fill_color(self):
         self._pick_fill_btn.setChecked(False)
-        picked = QColorDialog.getColor(self._fill_color, self, tr('选择填充颜色'),
-                                       QColorDialog.DontUseNativeDialog)
+        picked = choose_wheel_color(self._fill_color, self, tr('选择填充颜色'))
         if picked.isValid():
             self._accept_fill_color(picked)
 
@@ -2671,6 +3391,8 @@ class EditorPage(QWidget):
         if enabled and not self.apply_changes():
             self._pick_fill_btn.setChecked(False)
             return
+        if enabled:
+            self._select_canvas_tool(self._pick_fill_btn, preserve_selection=True)
         self.preview.set_color_picking(enabled)
         self._status.setText(tr('点击图片选择填充颜色；Esc 或右键取消。') if enabled
                              else tr('已退出图片取色。'))
@@ -2678,15 +3400,13 @@ class EditorPage(QWidget):
     def _accept_fill_color(self, picked):
         self._fill_color = QColor(picked.name())
         self._refresh_fill_color()
+        self._sync_freehand_ink()
         self._pick_fill_btn.setChecked(False)
-        self._status.setText(tr('填充颜色：{color} · 框选区域后点击“填色”。',
-                                color=self._fill_color.name().upper()))
+        self._status.setText(f"{tr('绘图颜色')}  {self._fill_color.name().upper()}")
 
     def _start_background_repair(self):
         self._pick_fill_btn.setChecked(False)
-        if self._requesting_page or self._indexing or self._save_jobs.busy or self._repair_worker is not None or self._cleaned_image is None or self._repair_box is None:
-            return
-        if self._export_worker is not None:
+        if not self._can_edit_background() or self._repair_box is None:
             return
         try:
             protected = intersects_restored_region(self._repair_box, self.items, self._cleaned_image.size)
@@ -2698,7 +3418,8 @@ class EditorPage(QWidget):
             return
         if not self.apply_changes():
             return
-        worker = RepairWorker(self._repair_engine, self._cleaned_image, self._repair_box, self)
+        worker = RepairWorker(self._repair_engine, self._cleaned_image, self._repair_box, self,
+                              selection_mask=self._repair_mask)
         self._repair_worker = worker
         worker.succeeded.connect(self._accept_background_repair)
         worker.failed.connect(self._background_repair_failed)
@@ -2707,23 +3428,26 @@ class EditorPage(QWidget):
         self._status.setText(tr('正在修补背景，请稍候再保存或切换页面。'))
         worker.start()
 
-    def _fill_repair_region(self, color) -> None:
-        """Paint the selected rectangle with a flat colour on the cleaned base."""
+    def _fill_repair_region(self, color, *, ellipse=False) -> None:
+        """Paint the current fill selection on the cleaned base."""
         self._pick_fill_btn.setChecked(False)
-        if (self._requesting_page or self._indexing or self._save_jobs.busy
-                or self._repair_worker is not None or self._cleaned_image is None
-                or self._repair_box is None or self._export_worker is not None):
+        if (not self._can_edit_background() or self._repair_box is None
+                or (ellipse and not self._rectangle_tool.isChecked())
+                or (self._repair_mask is not None and not self._repair_mask_fillable)):
             return
+        self._fill_repair_selection(self._repair_box, color, self._repair_mask, ellipse=ellipse)
+
+    def _validated_background_selection(self, selection):
         try:
-            box = tuple(map(int, self._repair_box))
+            x1, y1, x2, y2 = map(int, selection)
         except (TypeError, ValueError):
             self._status.setText(tr('选区超出图片范围。'))
             return
-        x1, y1, x2, y2 = box
         if not (0 <= x1 < x2 <= self._cleaned_image.width
                 and 0 <= y1 < y2 <= self._cleaned_image.height):
             self._status.setText(tr('选区超出图片范围。'))
             return
+        box = (x1, y1, x2, y2)
         try:
             protected = intersects_restored_region(box, self.items, self._cleaned_image.size)
         except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -2732,27 +3456,59 @@ class EditorPage(QWidget):
         if protected:
             self._status.setText(tr('选区包含已还原气泡，请先恢复该气泡的处理结果再填色。'))
             return
-        if not self.apply_changes():
+        return box
+
+    def _fill_repair_selection(self, selection, color, mask, *, ellipse=False, status=None):
+        box = self._validated_background_selection(selection)
+        if box is None or not self.apply_changes():
             return
-        before = self._cleaned_image.crop(box)
-        self._cleaned_image.paste(tuple(color), box)
-        self._repair_history.append((box, before, self._dirty, self._edit_revision))
-        self._layer_cache.clear()
-        self._dirty = self._preview_dirty = True
-        self._refresh_page_dirty_label()
-        if self.apply_changes():
-            self._status.setText(tr('已把选区填为 {color} · 未保存，可撤回修补。',
-                                    color=QColor(*color).name().upper()))
+        patch = self._cleaned_image.crop(box)
+        patch.paste(tuple(color), (0, 0, *patch.size), ellipse_mask(patch.size) if ellipse else mask)
+        self._apply_background_patch(box, patch, status or tr(
+            '已把选区填为 {color} · 未保存，可撤回修补。', color=QColor(*color).name().upper(),
+        ))
+
+    def _add_halftone(self):
+        if not self._can_edit_background():
+            return
+        box = self._validated_background_selection(self._repair_box)
+        if box is None:
+            return
+        from .halftone_dialog import HalftoneDialog
+
+        image = self._cleaned_image
+        dialog = HalftoneDialog(*self._halftone_settings, self._fill_color.getRgb()[:3], self)
+        if not dialog.exec() or self._cleaned_image is not image or not self._can_edit_background():
+            return
+        pitch, diameter = dialog.pitch.value(), dialog.diameter.value()
+        self._halftone_settings = (pitch, diameter, dialog.color_option.isChecked())
+        self._fill_repair_selection(
+            box, dialog.ink, screentone_mask(box, pitch, diameter), status=tr('已添加网点 · 未保存，可撤回。'),
+        )
 
     def _accept_background_repair(self, box, patch):
+        self._clear_brush_selection()
+        self._apply_background_patch(box, patch, tr('背景已修补 · 未保存，可撤回修补。'))
+
+    def _apply_background_patch(self, box, patch, status):
+        self._store_properties()
         before = self._cleaned_image.crop(box)
+        previous_redo = tuple(self._repair_redo)
+        entry = box, before, self._dirty, self._edit_revision
         self._cleaned_image.paste(patch, box)
-        self._repair_history.append((box, before, self._dirty, self._edit_revision))
+        self._repair_history.append(entry)
+        self._repair_redo.clear()
+        self._edit_history.record(
+            PageEdit(pixels=(box, before),
+                     repairs=RepairHistoryEdit(remove_applied=1, add_redo=previous_redo)),
+            PageEdit(pixels=(box, self._cleaned_image.crop(box)),
+                     repairs=RepairHistoryEdit(add_applied=(entry,), remove_redo=len(previous_redo))))
         self._layer_cache.clear()
         self._dirty = self._preview_dirty = True
         self._refresh_page_dirty_label()
+        self._update_repair_controls()
         if self.apply_changes():
-            self._status.setText(tr('背景已修补 · 未保存，可撤回修补。'))
+            self._status.setText(status)
 
     def _background_repair_failed(self, message):
         self._status.setText(tr('背景修补失败：{_0}。图片未修改，可重试。', _0=message))
@@ -2764,28 +3520,70 @@ class EditorPage(QWidget):
             worker.deleteLater()
         self._update_repair_controls()
 
-    def undo_background_repair(self):
-        if (self._requesting_page or self._indexing or self._save_jobs.busy
-                or self._repair_worker is not None or self._export_worker is not None
-                or self._cleaned_image is None):
+    def _can_edit_background(self):
+        return (self._cleaned_image is not None and self._repair_worker is None and self._export_worker is None
+                and not self._save_jobs.busy and not self._requesting_page
+                and not self._indexing and not self._import_jobs.busy)
+
+    def undo_background_repair(self, *, restore_bubble=True):
+        if not self._can_edit_background():
             return False
+        self._store_properties()
         if not self._repair_history:
-            if not 0 <= self._loaded_row < len(self.items) or self.items[self._loaded_row].get('restore_original'):
+            if (not restore_bubble or not 0 <= self._loaded_row < len(self.items)
+                    or self.items[self._loaded_row].get('restore_original')):
                 return False
             if self._original_image is None and find_original(self.output_path) is None:
                 self._status.setText(tr('缺少处理前原图，请先关联原图。'))
                 return False
             return self.toggle_bubble_original()
+        if self._edit_history.undo_stack:
+            _, after, _ = self._edit_history.undo_stack[-1]
+            if (after.repairs is not None and after.repairs.add_applied
+                    and after.repairs.add_applied[-1] is self._repair_history[-1]):
+                return self.undo_edit()
+        return self._exchange_background_history(
+            self._repair_history, self._repair_redo, tr('已从缓存恢复修补前的背景，文字修改保留。'))
+
+    def redo_background_repair(self):
+        if not self._can_edit_background():
+            return False
         self._store_properties()
-        box, before, was_dirty, revision = self._repair_history.pop()
-        self._cleaned_image.paste(before, box)
+        if self._has_background_redo():
+            return self.redo_edit()
+        if not self._repair_redo:
+            return False
+        return self._exchange_background_history(
+            self._repair_redo, self._repair_history, tr('已重做背景修补 · 未保存。'), redo=True)
+
+    def _has_background_redo(self):
+        if not self._edit_history.redo_stack:
+            return False
+        _, after, _ = self._edit_history.redo_stack[-1]
+        return bool(after.repairs is not None and after.repairs.add_applied)
+
+    def _exchange_background_history(self, source, destination, status, *, redo=False):
+        previous = source.pop()
+        box, pixels, was_dirty, revision = previous
+        replaced = self._cleaned_image.crop(box)
+        entry = box, replaced, self._dirty, self._edit_revision
+        destination.append(entry)
+        self._cleaned_image.paste(pixels, box)
         self._layer_cache.clear()
-        self._dirty = was_dirty or revision != self._edit_revision
+        self._dirty = redo or was_dirty or revision != self._edit_revision
+        if redo:
+            before = RepairHistoryEdit(remove_applied=1, add_redo=(previous,))
+            after = RepairHistoryEdit(add_applied=(entry,), remove_redo=1)
+        else:
+            before = RepairHistoryEdit(add_applied=(previous,), remove_redo=1)
+            after = RepairHistoryEdit(remove_applied=1, add_redo=(entry,))
+        self._edit_history.record(PageEdit(pixels=(box, replaced), repairs=before),
+                                  PageEdit(pixels=(box, pixels), repairs=after), dirty=self._dirty)
         self._preview_dirty = True
         self._refresh_page_dirty_label()
         self._update_repair_controls()
         if self.apply_changes():
-            self._status.setText(tr('已从缓存恢复修补前的背景，文字修改保留。'))
+            self._status.setText(status)
         return True
 
     def _refresh_page_dirty_label(self):
@@ -2988,7 +3786,7 @@ class EditorPage(QWidget):
             self._cleaned_image if self._repair_history or original is not None else None,
             cleaned, original, original_path)
 
-    def _saved(self, request, previous, revision):
+    def _saved(self, request, previous, revision, history_boundary, saved_styles):
         if self.output_path != previous:
             return
         if request.output != previous:
@@ -3002,6 +3800,11 @@ class EditorPage(QWidget):
         # Edits made during PNG encoding stay dirty and are never cleared by an old save.
         self._dirty = revision != self._edit_revision
         self._repair_history.clear()
+        self._repair_redo.clear()
+        self._edit_history.saved(history_boundary, saved_styles)
+        saved_style_ids = {id(entry) for entry in saved_styles}
+        self._style_history[:] = [entry for entry in self._style_history if id(entry) not in saved_style_ids]
+        self._undo_style_btn.setEnabled(bool(self._style_history))
         self._refresh_page_dirty_label()
         self._update_repair_controls()
         self._status.setText(tr('已保存；后续修改仍未保存。') if self._dirty else
@@ -3035,9 +3838,11 @@ class EditorPage(QWidget):
             self._after_save = None
             return False
         previous, revision = self.output_path, self._edit_revision
+        history_boundary = len(self._edit_history.undo_stack)
+        saved_styles = tuple(self._style_history)
         def saved(result):
             self._saving_image = None
-            self._saved(result, previous, revision)
+            self._saved(result, previous, revision, history_boundary, saved_styles)
             again, self._save_again = self._save_again, False
             if self._dirty and (again or self._after_save is not None):
                 self.request_save()
@@ -3063,8 +3868,10 @@ class EditorPage(QWidget):
             if request is None:
                 return False
             previous, revision = self.output_path, self._edit_revision
+            history_boundary = len(self._edit_history.undo_stack)
+            saved_styles = tuple(self._style_history)
             request.write(save_editor_files)
-            self._saved(request, previous, revision)
+            self._saved(request, previous, revision, history_boundary, saved_styles)
             return True
         except Exception as exc:
             self._save_failed(str(exc))
@@ -3099,6 +3906,7 @@ class EditorPage(QWidget):
             return
         self.shutdown_jobs()
         self._repair_history.clear()
+        self._repair_redo.clear()
         self._preview_timer.stop()
         self.preview.cancel_region_drag()
         super().closeEvent(event)
