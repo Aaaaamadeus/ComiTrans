@@ -62,6 +62,17 @@ try {
         throw 'NSIS installation metadata or chosen directory is incorrect.'
     }
     if (!(Test-Path $log)) { throw 'The requested installation log is missing.' }
+    $smoke = Join-Path $LogDirectory 'comitrans-installed-smoke'
+    $env:QT_QPA_PLATFORM = 'offscreen'
+    $smokeProcess = Start-Process -FilePath $app.FullName -ArgumentList ('--smoke-test "' + $smoke + '"') -WindowStyle Hidden -PassThru
+    if (!$smokeProcess.WaitForExit(300000)) {
+        $smokeProcess.Kill()
+        throw 'Installed application smoke test timed out.'
+    }
+    $smokeReport = Get-Content (Join-Path $smoke 'smoke-result.json') -Raw | ConvertFrom-Json
+    if ($smokeProcess.ExitCode -ne 0 -or !$smokeReport.success -or $smokeReport.version -ne $Version) {
+        throw 'Installed application failed resource or model verification.'
+    }
     if ((Get-Service ComiTransReleaseCheck).Status -ne 'Running') { throw 'Release service did not start.' }
     $service = Get-CimInstance Win32_Service -Filter "Name='ComiTransReleaseCheck'"
     $serviceExe = Join-Path $env:ProgramFiles 'ComiTrans Release Service\ComiTransReleaseService.exe'

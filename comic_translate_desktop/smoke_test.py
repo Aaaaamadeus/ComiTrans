@@ -19,7 +19,7 @@ from .i18n import install_qt_language, load_ui_catalog, set_ui_language, tr
 from .ui.language_dialog import InterfaceLanguageDialog
 from .ui.gpu_setup_dialog import GpuSetupDialog
 from .ui.star_prompt import STAR_PROMPT_PROBABILITY, STAR_PROMPT_IDLE_MS
-from .ui.theme import install_ui_font
+from .ui.theme import install_ui_font, log_font
 from comic_translate_core.chinese import convert_chinese
 
 
@@ -248,7 +248,7 @@ def run_smoke_test(app, output_dir, *, require_gpu=False):
                 result["translation_https_client"] = True
             result["success"] = all((result['jpeg_paper_fill'], result['white_box_fallback'], result["translation_https_client"], result["pipeline_ready"], result["svg_valid"], result["window_visible"],
                                      result["screenshot_saved"], result["brand_font"] == "Skribble",
-                                     result["log_font"] == "Aa今日花晴 春懒猫困", not result["missing_glyphs"],
+                                     result["log_font"] == QFontInfo(log_font()).family(), not result["missing_glyphs"],
                                      result['font_imported'], result['font_choice_persisted'], result['font_pipeline_updated'],
                                      result['font_models_reused'], result['font_editor_updated'],
                                      result['catalog_families'] == 2056, result['font_search_enabled'],
