@@ -22,13 +22,14 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QWidget, QToolButton, QLabel, QAbstractSpinBox,
                                QComboBox, QPushButton, QCheckBox, QGroupBox)
 
+from comic_translate_core.restoration import save_original
 from comic_translate_desktop import config
 from comic_translate_desktop.i18n import install_qt_language, set_ui_language
 from comic_translate_desktop.ui.main_window import MainWindow
 from comic_translate_desktop.ui.preview import studio_illustration
 from comic_translate_desktop.font_library import available_fonts, font_reference
 from comic_translate_desktop.ui.theme import (
-    UI_FONT_ALLOWLIST, apply_theme, install_ui_font, resolved_ui_font_family)
+    UI_FONT_ALLOWLIST, apply_theme, install_ui_font, ui_font)
 from comic_translate_desktop.ui.font_library_dialog import FontLibraryDialog
 
 
@@ -43,7 +44,7 @@ def main():
     parser.add_argument('--screen-size', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'),
                         help='Virtual desktop bounds for reproducible headless captures')
     parser.add_argument('--editor-tools-only', action='store_true',
-                        help='Review fill/color/font controls at every supported width')
+                        help='Review editor retouch and typography controls at every supported width')
     parser.add_argument('--context-only', action='store_true',
                         help='Review translation context preferences at every supported width')
     args = parser.parse_args()
@@ -62,7 +63,7 @@ def main():
     app.setStyle('Fusion')
     install_ui_font(app)
     apply_theme(app, args.theme)
-    ui_font_family = resolved_ui_font_family()
+    ui_font_family = QFontInfo(ui_font()).family()
     assert ui_font_family in UI_FONT_ALLOWLIST, (
         f'UI font fell back to {ui_font_family!r}; screenshots would not represent the app')
     report = {'source': 'running Qt Widgets', 'model_requests': False, 'api_requests': False,
@@ -258,6 +259,7 @@ def main():
                 cleaned.mkdir(exist_ok=True)
                 layouts.mkdir(exist_ok=True)
                 image.save(cleaned / f'{page.stem}_cleaned.png')
+                save_original(page, image)
                 (layouts / f'{page.stem}_layout.json').write_text(json.dumps([
                     dict(text='从一页漫画开始。', source_text='一ページから始めよう。', box=[100, 150, 270, 280],
                          style='dialogue', font_size=26, direction=1, offset_x=0, offset_y=0),
@@ -267,7 +269,7 @@ def main():
                 assert editor.load_page(page)
                 assert editor.apply_changes()
                 capture('editor', editor, (editor._save_btn, editor._apply_btn))
-                editor._repair_mode.setChecked(True)
+                editor._rectangle_tool.setChecked(True)
                 editor._repair_box = (60, 120, 300, 320)
                 editor._update_region_guide()
                 editor._update_repair_controls()
@@ -276,17 +278,25 @@ def main():
                 editor._favorite_fonts.set_slots(favorite_references)
 
                 def capture_fill_fonts(suffix):
-                    editor._repair_mode.setChecked(True)
+                    editor._rectangle_tool.setChecked(True)
                     editor._repair_box = (60, 120, 300, 320)
                     editor._update_region_guide()
                     editor._update_repair_controls()
                     assert editor._favorite_fonts.isVisible()
-                    controls = (editor._repair_mode, editor._add_bubble_btn, editor._repair_btn,
-                                editor._fill_menu_btn, editor._repair_undo,
+                    controls = (editor._fill_menu_btn,
                                 editor._view_menu_btn, editor._file_menu_btn, editor._save_btn,
                                 editor._favorite_fonts.manage_button,
                                 *editor._favorite_fonts.buttons)
-                    capture(f'editor-fill-fonts-{suffix}', editor, controls)
+                    rail_buttons = tuple(editor._retouch_icon_buttons.values())
+                    capture(f'editor-fill-fonts-{suffix}', editor, (*controls, *rail_buttons))
+                    rail = rail_buttons[0].parentWidget()
+                    assert rail.parentWidget().rect().contains(rail.geometry()), rail.geometry()
+                    rows = {}
+                    for button in rail_buttons:
+                        assert not button.icon().isNull(), button.accessibleName()
+                        assert rail.rect().contains(button.geometry()), button.accessibleName()
+                        rows[button.y()] = rows.get(button.y(), 0) + 1
+                    assert set(rows.values()) == {2}, (suffix, rows)
                     for button in controls:
                         extra = 26 if button.property('menuButton') else 16
                         assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + extra, (
@@ -296,7 +306,30 @@ def main():
                     editor._pick_fill_btn.click()
                     capture(f'editor-color-pick-{suffix}', editor, (editor._pick_cancel_btn,))
                     editor.preview.cancel_color_picking()
-                    editor._repair_mode.setChecked(False)
+                    editor._rectangle_tool.setChecked(False)
+
+                    editor._brush_tool.trigger()
+                    editor._accept_repair_stroke(((420, 200), (610, 255), (470, 340)), 24, False)
+                    capture(f'editor-repair-brush-{suffix}', editor,
+                            (editor._retouch_menu_btn, editor._repair_btn))
+                    assert editor._repair_btn.isEnabled()
+                    assert editor.preview._label.brush_overlay is not None
+                    editor._brush_tool.trigger()
+
+                    editor._wand_tool.trigger()
+                    editor._select_with_wand((450, 180))
+                    editor._original_compare_action.trigger()
+                    capture(f'editor-wand-original-{suffix}', editor,
+                            (editor._view_menu_btn, editor._retouch_menu_btn, editor._repair_btn,
+                             editor._original_opacity, editor._original_opacity_value))
+                    assert editor._fill_custom_action.isEnabled()
+                    assert editor._original_opacity.accessibleName()
+                    caption = next(label for label in editor._original_compare_row.findChildren(QLabel)
+                                   if label.buddy() is editor._original_opacity)
+                    for label in (caption, editor._original_opacity_value):
+                        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+                    editor._original_compare_action.trigger()
+                    editor._wand_tool.trigger()
 
                 capture_fill_fonts(1440)
                 if args.editor_tools_only:
@@ -306,7 +339,7 @@ def main():
                         capture_fill_fonts(width if height != 640 else '820x640')
                     report['success'] = True
                     return
-                editor._repair_mode.setChecked(False)
+                editor._rectangle_tool.setChecked(False)
                 editor._update_repair_controls()
                 editor._focus_btn.setChecked(True)
                 capture('editor-focus', editor, (editor._save_btn, editor._focus_btn))
@@ -508,9 +541,7 @@ def main():
                     if (width, height) == (820, 640):
                         assert editor._text_input.height() >= 110, editor._text_input.height()
                     if width == 1024:
-                        canvas_bar = editor.preview.parentWidget().findChild(type(editor._pages_panel), 'canvasToolBar')
                         assert not editor._pages_panel.isVisible(), 'pages panel stayed visible at 1024px'
-                        assert canvas_bar is not None and canvas_bar.height() <= 46, canvas_bar.height()
                         assert editor._text_input.height() >= 110, editor._text_input.height()
                     capture(f'editor-{tag}', editor, (editor._save_btn, editor._apply_btn, editor._quick_size_spin))
                     editor._inspector_tabs.setCurrentIndex(1)
