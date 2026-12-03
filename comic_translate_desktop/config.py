@@ -245,6 +245,9 @@ def load_ai_config() -> dict[str, Any]:
         "text_color": normalize_text_color(raw.get("text_color")),
         "translation_prompt": str(raw.get("translation_prompt") or ""),
         "chinese_names": str(raw.get("chinese_names") or ""),
+        "terminology_project": str(raw.get("terminology_project") or ""),
+        "terminology_projects": raw.get("terminology_projects") if isinstance(raw.get("terminology_projects"), dict) else {},
+        "usage_pricing": raw.get("usage_pricing") if isinstance(raw.get("usage_pricing"), dict) else {},
         "font_size": _clamped_int(raw.get("font_size"), "font_size"),
         "multimodal": bool(raw.get("multimodal", False)),
         # 实验开关：多模态下是否让 AI 参与字体族判别（默认关闭，见 docs/FONT_STYLE_STRATEGY.md §4.14）
