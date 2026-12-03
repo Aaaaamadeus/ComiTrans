@@ -263,7 +263,7 @@ class PdfEditorTests(unittest.TestCase):
         project = load_pdf_project(self.pdf)
         editor.load_page(project.images[1])
         editor.preview.set_zoom(1.5)
-        editor._repair_mode.setChecked(True)
+        editor._rectangle_tool.setChecked(True)
         QTest.qWait(50)
         label = editor.preview._label
         rect = label.page_rect()

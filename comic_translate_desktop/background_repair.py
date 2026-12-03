@@ -18,19 +18,26 @@ class BackgroundRepair:
         self.device = device
         self._inpainter = None
 
-    def repair(self, image, box):
+    def repair(self, image, box, mask=None):
         """Return a full repaired copy for callers that need a complete image."""
-        patch = self.repair_region(image, box)
+        patch = self.repair_region(image, box) if mask is None else self.repair_region(image, box, mask)
         result = image.copy()
         result.paste(patch, tuple(map(int, box)))
         return result
 
-    def repair_region(self, image, box):
-        """Return just the replacement pixels, at the selection's native size."""
+    def repair_region(self, image, box, mask=None, *, selection_mask=None):
+        """Repair the native-size rectangle or the selected pixels within it."""
+        if selection_mask is None:
+            selection_mask = mask
         x1, y1, x2, y2 = map(int, box)
         if not (0 <= x1 < x2 <= image.width and 0 <= y1 < y2 <= image.height):
             raise ValueError('Invalid repair selection')
-        if (x1, y1, x2, y2) == (0, 0, image.width, image.height):
+        if selection_mask is not None and (
+                selection_mask.mode != 'L' or selection_mask.size != (x2 - x1, y2 - y1)
+                or selection_mask.getbbox() is None):
+            raise ValueError('Invalid repair mask')
+        if (x1, y1, x2, y2) == (0, 0, image.width, image.height) and (
+                selection_mask is None or selection_mask.getextrema()[0] == 255):
             raise ValueError('Select a smaller area with surrounding background')
         # Give the model surrounding context without processing an entire large page.
         padding = max(64, min(256, max(x2 - x1, y2 - y1)))
@@ -39,33 +46,38 @@ class BackgroundRepair:
         crop = image.crop(bounds).convert('RGB')
         mask = Image.new('L', crop.size)
         local = (x1 - bounds[0], y1 - bounds[1], x2 - bounds[0], y2 - bounds[1])
-        mask.paste(255, local)
+        mask.paste(255 if selection_mask is None else selection_mask, local)
+        rebuilt = None
         if crop.width * crop.height <= MAX_RECONSTRUCTION_PIXELS:
             rebuilt = reconstruct_background(np.asarray(crop), np.asarray(mask))
-            if rebuilt is not None:
-                return Image.fromarray(rebuilt[0]).crop(local)
-        if self._inpainter is None:
-            from manga_lama import MangaLama
-            self._inpainter = MangaLama(self.model_path, device=self.device)
-        # MangaLama owns the shared tiling/memory policy. Keep source pixels at
-        # their native resolution in both automatic translation and the editor.
-        repaired = self._inpainter(crop, mask).convert('RGB')
-        if repaired.size != crop.size:
-            raise ValueError('Unexpected repair image size')
-        return repaired.crop(local)
+        if rebuilt is not None:
+            repaired = Image.fromarray(rebuilt[0])
+        else:
+            if self._inpainter is None:
+                from manga_lama import MangaLama
+                self._inpainter = MangaLama(self.model_path, device=self.device)
+            repaired = self._inpainter(crop, mask).convert('RGB')
+            if repaired.size != crop.size:
+                raise ValueError('Unexpected repair image size')
+        patch = repaired.crop(local)
+        if selection_mask is None:
+            return patch
+        return Image.composite(patch, crop.crop(local), selection_mask)
 
 
 class RepairWorker(QThread):
     succeeded = Signal(object, object)
     failed = Signal(str)
 
-    def __init__(self, engine, image, box, parent=None):
+    def __init__(self, engine, image, box, parent=None, *, selection_mask=None):
         super().__init__(parent)
         self.engine, self.image, self.box = engine, image, box
+        self.selection_mask = selection_mask
 
     def run(self):
         try:
-            self.succeeded.emit(self.box, self.engine.repair_region(self.image, self.box))
+            kwargs = {} if self.selection_mask is None else {'selection_mask': self.selection_mask}
+            self.succeeded.emit(self.box, self.engine.repair_region(self.image, self.box, **kwargs))
         except Exception as exc:
             self.failed.emit(str(exc))
         finally:

@@ -58,6 +58,33 @@ class EditorFillTests(unittest.TestCase):
         editor._dirty = False
         destroy_widget(editor)
 
+    def test_sidebar_disclosures_preserve_selection_and_keep_picking_available(self):
+        output, _cleaned, _layout = self.fixture()
+        editor = self.editor(output)
+        editor.resize(1280, 800)
+        editor.show()
+        editor._properties_toggle.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(editor.block_list.isHidden())
+        self.assertTrue(editor._color_controls.isAncestorOf(editor._pick_fill_btn))
+        self.assertTrue(editor._pick_fill_btn.isVisible())
+        selected = editor._loaded_row
+        editor._block_list_toggle.click()
+        self.assertTrue(editor.block_list.isVisible())
+        editor._block_list_toggle.click()
+        self.assertTrue(editor.block_list.isHidden())
+        self.assertEqual(editor._loaded_row, selected)
+
+        editor._inspector_tabs.setCurrentIndex(1)
+        editor._font_section_toggle.click()
+        editor._mask_section_toggle.click()
+        self.assertFalse(editor._style_combo.isVisible())
+        self.assertFalse(editor._mask_width.isVisible())
+        editor._font_section_toggle.click()
+        editor._mask_section_toggle.click()
+        self.assertTrue(editor._style_combo.isVisible())
+        self.assertTrue(editor._mask_width.isVisible())
+
     def test_fill_white_then_black_can_be_undone_and_saved(self):
         output, cleaned, _layout = self.fixture()
         editor = self.editor(output)
@@ -111,11 +138,11 @@ class EditorFillTests(unittest.TestCase):
         editor._repair_box = (20, 20, 80, 80)
         editor._update_repair_controls()
         before = editor._cleaned_image.tobytes()
-        with patch('comic_translate_desktop.ui.editor_page.QColorDialog.getColor', return_value=QColor()):
+        with patch('comic_translate_desktop.ui.editor_page.choose_wheel_color', return_value=QColor()):
             editor._fill_color_btn.click()
         self.assertEqual(editor._fill_color.name(), '#ffffff')
         self.assertFalse(editor._dirty)
-        with patch('comic_translate_desktop.ui.editor_page.QColorDialog.getColor', return_value=QColor('#12ab5d')):
+        with patch('comic_translate_desktop.ui.editor_page.choose_wheel_color', return_value=QColor('#12ab5d')):
             editor._fill_color_btn.click()
         self.assertEqual(editor._cleaned_image.tobytes(), before)
         self.assertFalse(editor._dirty)
@@ -139,7 +166,7 @@ class EditorFillTests(unittest.TestCase):
         editor.show()
         editor._focus_btn.setChecked(True)
         self.app.processEvents()
-        editor._repair_mode.setChecked(True)
+        editor._rectangle_tool.setChecked(True)
         editor._repair_box = (20, 20, 80, 80)
         editor._cleaned_image.paste((18, 171, 93), (36, 56, 45, 65))
         editor._preview_dirty = True

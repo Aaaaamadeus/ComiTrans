@@ -124,6 +124,11 @@ class TranslationWorkflowTests(unittest.TestCase):
             editor.open_retranslation()
         self.assertEqual(translate.call_args.args[2:4], ('正しい原文', '短一点'))
         self.assertEqual(editor._text_input.toPlainText(), '魔晶现身')
+        self.assertTrue(editor.undo_edit())
+        self.assertEqual(editor.items[0]['source_text'], '誤認識')
+        self.assertEqual(editor._text_input.toPlainText(), '魔石')
+        self.assertTrue(editor.redo_edit())
+        self.assertEqual(editor._text_input.toPlainText(), '魔晶现身')
         self.assertTrue(editor.save_image(), editor._status.text())
         saved = json.loads(layout.read_text(encoding='utf-8'))[0]
         self.assertEqual(saved['source_text'], '正しい原文')
@@ -157,6 +162,9 @@ class TranslationWorkflowTests(unittest.TestCase):
         self.assertEqual(json.loads(second_layout.read_text(encoding='utf-8'))[0]['text'], '魔石')
         self.assertTrue(editor._dirty)
         self.assertEqual(editor._text_input.toPlainText(), '魔晶')
+        self.assertTrue(editor.undo_edit())
+        self.assertEqual(editor._text_input.toPlainText(), '魔石')
+        self.assertFalse(editor._dirty)
 
     def test_cbz_batch_order_reopen_resume_and_editor_export(self):
         source = self.root / '漫画.CBZ'

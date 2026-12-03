@@ -191,7 +191,7 @@ class BubbleRestoreTests(unittest.TestCase):
         editor.items[0]['box'] = [0,0,600,700]
         self.assertTrue(editor.toggle_bubble_original())
         self.assertEqual(editor._rendered.tobytes(), original.tobytes())
-        editor._repair_mode.click()
+        editor._rectangle_tool.trigger()
         editor._resize_region_from_canvas((10,10,60,60))
         self.assertFalse(editor._repair_btn.isEnabled())
         self.assertTrue(editor.toggle_bubble_original())

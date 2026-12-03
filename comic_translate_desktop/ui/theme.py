@@ -325,6 +325,8 @@ QPushButton[role="chip"]:checked, QToolButton[role="chip"]:checked { background:
 QPushButton[role="chip"]:focus, QToolButton[role="chip"]:focus { border: 1.5px solid @focusRing; }
 QPushButton[role="chip"]:disabled, QToolButton[role="chip"]:disabled { background: transparent; color: @disabled; border-color: transparent; }
 QToolButton#blockNavBtn, QPushButton#zoomStepBtn { padding: 0px; }
+QPushButton#retouchIconButton, QToolButton#retouchIconButton { min-height: 0; padding: 0; }
+QToolButton#retouchIconButton::menu-indicator { image: none; width: 0; }
 QToolButton#blockNavBtn:disabled, QPushButton#zoomStepBtn:disabled { border: 1px solid @rule; background: transparent; }
 QPushButton[role="retry"] { border: 1px solid @ruleStrong; border-radius: 10px; padding: 6px 16px; background: @paper; }
 QPushButton[role="retry"]:hover { background: @muted; }

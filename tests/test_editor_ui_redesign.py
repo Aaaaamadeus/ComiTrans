@@ -144,19 +144,58 @@ class EditorUiRedesignTests(unittest.TestCase):
         self.app.processEvents()
         self.assertLess(float(events[-1]), zoomed_in)
 
+        self._assert_canvas_rail(editor)
+
+    def _assert_canvas_rail(self, editor):
         toolbar = editor.preview.parentWidget().findChild(type(editor._pages_panel), 'canvasToolBar')
         self.assertIsNotNone(toolbar)
-        bar_rect = toolbar.rect()
-        for btn in (
-            editor._repair_mode,
-            editor._add_bubble_btn,
-            editor._repair_btn,
-            editor._fill_menu_btn,
-            editor._repair_undo,
-        ):
-            mapped = QRect(btn.mapTo(toolbar, btn.rect().topLeft()), btn.size())
-            self.assertTrue(bar_rect.contains(mapped), f'{btn.text()} clipped inside canvasToolBar: {mapped} vs {bar_rect}')
-        self.assertLessEqual(toolbar.height(), 46, f'canvasToolBar wrapped to multiple rows at 1024x720: {toolbar.height()}px')
+        self.assertTrue(toolbar.parentWidget().rect().contains(toolbar.geometry()))
+        rows = {}
+        for name, button in editor._retouch_icon_buttons.items():
+            self.assertIs(toolbar, button.parentWidget())
+            self.assertTrue(toolbar.rect().contains(button.geometry()), name)
+            self.assertFalse(button.icon().isNull(), name)
+            self.assertTrue(button.accessibleName(), name)
+            rows[button.y()] = rows.get(button.y(), 0) + 1
+        self.assertEqual(set(rows.values()), {2})
+        self.assertIs(editor._fill_menu_btn.parentWidget(), editor._color_controls)
+
+    def test_retouch_tools_are_exclusive_and_favorites_can_reopen(self):
+        window = self._make_window(1024, 720)
+        window._nav_editor.click()
+        editor = window.editor_page
+        self._load_editor_sample(editor)
+        self.app.processEvents()
+        editor._retouch_icon_buttons['paint'].click()
+        self.assertTrue(editor._paint_tool.isChecked())
+        editor._retouch_icon_buttons['halftone'].click()
+        self.assertTrue(editor._halftone_tool.isChecked())
+        self.assertFalse(editor._paint_tool.isChecked())
+        self.assertTrue(editor.preview._label.region_creation)
+        self.assertFalse(editor.preview._label.rectangle_restore_allowed)
+        editor._retouch_icon_buttons['rectangle'].click()
+        self.assertFalse(editor._halftone_tool.isChecked())
+        self.assertTrue(editor.preview._label.rectangle_restore_allowed)
+        editor._resize_region_from_canvas((20, 20, 90, 80))
+        editor._pick_fill_btn.click()
+        self.assertTrue(editor.preview._color_picking)
+        self.assertFalse(editor._rectangle_tool.isChecked())
+        self.assertEqual(editor._repair_box, (20, 20, 90, 80))
+        editor._retouch_icon_buttons['text'].click()
+        self.assertTrue(editor.preview._label.text_tool)
+        self.assertFalse(editor.preview._color_picking)
+        self.assertIsNone(editor._repair_box)
+        editor._retouch_icon_buttons['bubble'].click()
+        self.assertTrue(editor.preview._label.bubble_creation)
+        self.assertFalse(editor._text_tool.isChecked())
+
+        editor._set_favorite_bar_visible(False)
+        self.assertTrue(editor._show_favorites_btn.isVisible())
+        editor._show_favorites_btn.click()
+        self.app.processEvents()
+        self.assertTrue(editor._favorite_fonts.isVisible())
+        self.assertFalse(editor._show_favorites_btn.isVisible())
+        self.assertLess(editor._favorite_fonts.geometry().bottom(), editor._view_menu_btn.parentWidget().y())
 
     def test_compact_820x480_editor_layout_keeps_text_and_outline_unclipped(self):
         window = self._make_window(820, 480)
@@ -286,7 +325,7 @@ class EditorUiRedesignTests(unittest.TestCase):
 
         editor._text_input.setPlainText('保留这段未保存译文')
         editor.preview.set_zoom(1.5)
-        editor._repair_mode.setChecked(True)
+        editor._rectangle_tool.setChecked(True)
         editor._repair_box = (40, 40, 120, 120)
         editor._update_repair_controls()
         QTest.qWait(70)
@@ -321,7 +360,7 @@ class EditorUiRedesignTests(unittest.TestCase):
         self.assertFalse(editor._pick_fill_btn.isChecked())
         self.assertFalse(editor._pick_cancel_btn.isVisible())
 
-        editor._repair_mode.setChecked(False)
+        editor._rectangle_tool.setChecked(False)
         bubble_menu = QMenu(editor)
         editor._populate_bubble_menu(bubble_menu)
         self.assertFalse(any(action.menu() is not None for action in bubble_menu.actions()))
@@ -394,18 +433,7 @@ class EditorUiRedesignTests(unittest.TestCase):
                             mapped = QRect(widget.mapTo(toolbar, widget.rect().topLeft()), widget.size())
                             self.assertTrue(toolbar.rect().contains(mapped), (lang, width, mapped, toolbar.rect()))
 
-                        canvas_bar = editor.preview.parentWidget().findChild(type(editor._pages_panel), 'canvasToolBar')
-                        self.assertIsNotNone(canvas_bar)
-                        for btn in (
-                            editor._repair_mode, editor._add_bubble_btn, editor._repair_btn,
-                            editor._fill_menu_btn, editor._repair_undo,
-                        ):
-                            mapped = QRect(btn.mapTo(canvas_bar, btn.rect().topLeft()), btn.size())
-                            self.assertTrue(canvas_bar.rect().contains(mapped), (lang, width, btn.text(), mapped, canvas_bar.rect()))
-                            extra = 26 if btn.property('menuButton') else 16
-                            self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(btn.text()) + extra)
-                        if width == 1024:
-                            self.assertLessEqual(canvas_bar.height(), 46, (lang, canvas_bar.height()))
+                        self._assert_canvas_rail(editor)
 
                         for btn in (editor._line_break_btn, editor._expand_btn):
                             self.assertTrue(btn.isVisible(), (lang, width, btn.text()))

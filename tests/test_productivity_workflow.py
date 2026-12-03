@@ -216,7 +216,7 @@ class ProductivityUiTests(unittest.TestCase):
         self.assertFalse(editor._style_brush_btn.isChecked())
         self.assertTrue(editor._restore_bubble_btn.isVisible())
         editor.copy_style()
-        editor._repair_mode.setChecked(True)
+        editor._rectangle_tool.setChecked(True)
         self.assertFalse(editor._style_brush_btn.isChecked())
 
     def test_project_switch_keeps_target_only_terms_and_cancel_does_not_mutate_config(self):
