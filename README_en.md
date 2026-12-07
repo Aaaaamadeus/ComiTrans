@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#v260-overview">v2.6.0</a> ·
+  <a href="#v261-overview">v2.6.1</a> ·
   <a href="#interface-preview">Preview</a> ·
   <a href="#before--after">Before / After</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -35,18 +35,17 @@ ComiTrans is a pure-local PySide6 desktop client for manga translation and Chine
 
 ---
 
-## v2.6.0 Overview
+## v2.6.1 Overview
 
-> [!NOTE]
-> v2.6.0 introduces a single-file Windows x64 Setup installer bundling the desktop app, Chinese fonts, and default ONNX models, alongside book-level translation workflows, flat editor menus with batch styling, 60fps monochrome motion, and isolated subprocess model warm-up.
-> [Release Notes & Migration Guide](docs/RELEASE-v2.6.0.md) · [Download v2.6.0 Setup](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.0) · [Full Changelog](CHANGELOG.md)
+Use the repair brush, lasso, or magic wand to repair or fill irregular areas directly on the editor canvas. Add finishing touches with the paintbrush and halftone tool, then check your work against the original or step through recent edits.
 
-| Area | Summary of Changes |
+| Area | What's new |
 | --- | --- |
-| **Windows Installer & Update Check** | Single-file solid-LZMA NSIS Setup bundling app, fonts, and default models for out-of-the-box CPU inference. Startup checks GitHub in the background and shows an `Update` badge beside `Models ready` only when a newer stable release exists. |
-| **Terminology, Trial & CBZ** | Added `Work terminology` (requires only the target term and fingerprints active project terms into checkpoints); added `Trial` for the first 1–3 pages with token usage & estimated full-book cost under `Translation usage`; added CBZ import and `File → Export CBZ`. |
-| **Flat Editor Menus & Style Brush** | Reorganized View, File, Fill, and Font Management into flat, non-nested menus to keep the canvas unobstructed. Added `Ctrl`/`Shift` multi-select, `Pick style` / `Style brush` / `Undo style`, cross-page `Book transcript` search/replace, and single-bubble `Retranslate`. |
-| **Monochrome Motion & Warm-Up** | Added a 60fps monochrome motion system and refined controls across Paper and Night Ink themes. Moved detector, OCR, and LaMa image model sessions into an isolated subprocess off the Qt event loop so the UI stays responsive during startup. |
+| **Selections and repair** | Select with a rectangle, lasso, magic wand, or repair brush. Paint or erase parts of a brush mask before applying native-resolution repair. |
+| **Painting and screentones** | Sample colors, adjust brush diameter and opacity, draw straight strokes, fill ellipses, and preview halftone dot spacing and diameter. |
+| **Text and comparison** | Double-click a text box with the Text tool to edit full-screen. Overlay the original at adjustable opacity, and undo or redo unsaved edits on the current page. |
+
+[Release notes and upgrade guide](docs/RELEASE-v2.6.1.md) · [v2.6.1 release](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.1) · [Changelog](CHANGELOG.md)
 
 ---
 
@@ -54,9 +53,9 @@ ComiTrans is a pure-local PySide6 desktop client for manga translation and Chine
 
 Built around a monochrome manga-magazine typography grid—clean black, white, and neutral grays, open section headings, local halftone accents, and the Skribble wordmark. Switch instantly between **Follow system / Paper / Night ink** without altering manga pixels or exported images.
 
-| v2.6.0 Paper Theme · Flat Menus & Retranslate | v2.6.0 Night Ink Theme · Dark Workbench |
+| v2.6.1 Paper Theme · Repair Brush and Selection | v2.6.1 Night Ink Theme · Repair Brush and Selection |
 | --- | --- |
-| ![v2.6.0 Paper theme editor](docs/ui-review/release-260-light.png) | ![v2.6.0 Night Ink theme editor](docs/ui-review/release-260-dark.png) |
+| ![v2.6.1 Paper theme editor](docs/ui-review/release-261-light.png) | ![v2.6.1 Night Ink theme editor](docs/ui-review/release-261-dark.png) |
 
 | Live Fork-Join Parallel Workflow Graph | Favorite Fonts (`1–9`), Fills & Lettering Controls |
 | --- | --- |
@@ -109,17 +108,17 @@ Built around a monochrome manga-magazine typography grid—clean black, white, a
 
 No Python installation, PyTorch, or manual model folder merging required:
 
-1. **Download & Verify:** Download `ComiTrans-v2.6.0-x64-Setup.exe` and `SHA256SUMS.txt` from the [v2.6.0 Release Page](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.0), and verify the SHA-256 checksum in PowerShell:
+1. **Download & Verify:** Download `ComiTrans-v2.6.1-x64-Setup.exe` and `SHA256SUMS.txt` from the [v2.6.1 release page](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.1), and verify the SHA-256 checksum in PowerShell:
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\ComiTrans-v2.6.0-x64-Setup.exe
+   Get-FileHash -Algorithm SHA256 .\ComiTrans-v2.6.1-x64-Setup.exe
    Get-Content .\SHA256SUMS.txt
    ```
 
 2. **Run Setup:** Close any running ComiTrans instance and run Setup.
-   - This build is **unsigned**; Windows may display "Unknown publisher"—verify the SHA-256 hash before running.
+   - Windows may display “Unknown publisher” when running an unsigned Setup. Verify the SHA-256 hash before installing.
    - User configuration, imported/downloaded fonts, logs, and default output are stored in `%LOCALAPPDATA%\ComiTrans`, surviving upgrades and uninstalls.
-   - Upgrading from `v2.6.0-pre.1` works in place; legacy MSI/WiX users should uninstall the older entry via Windows *Installed Apps* first; ZIP users can follow the [Migration Guide](docs/RELEASE-v2.6.0.md#windows-installation-verification--migration).
+   - Upgrade an existing `v2.6.0` or `v2.6.0-pre.1` NSIS installation in place. Uninstall older MSI/WiX versions through Windows Installed Apps first. For portable ZIP installs, follow the migration guide. [Migration guide](docs/RELEASE-v2.6.1.md#windows-installation-and-upgrade)
 3. **Configure API & Optional GPU:** CPU inference is ready immediately. Open **Settings** to enter your LLM API key and model. For NVIDIA GPU acceleration, follow the official CUDA 12 / cuDNN 9 links under **Settings → Runtime & Output → GPU setup and downloads** ([GPU Setup Guide](docs/GPU_SETUP.md)).
 
 > [!NOTE]
@@ -166,7 +165,7 @@ You can also double-click `start.bat`. The desktop window paints immediately whi
 - **Flat Menus & Focused Canvas:** Non-nested View, File, Fill, and Font menus keep the canvas clean alongside Continuous Strip mode, single-page wheel isolation, `F2` full-screen editing, and the `Z` zoom tool.
 - **Multi-Select & Cross-Page Style Brush:** Select blocks with `Ctrl`/`Shift` in the list or `Ctrl`-click/`Shift`-drag on the canvas. Use `Pick style`, `Apply style to selected`, `Style brush` (cross-page clipboard, hides drag handles, `Esc` to exit), and `Undo style` without altering text or restored bubbles.
 - **Book Transcript & Single-Bubble Retranslation:** Find and replace text across the entire book in `Book transcript`, or re-translate any single block in place with `Retranslate`.
-- **Precision Canvas Tools:** Manual bubble box creation, canvas/strip eyedropper color picking, undoable custom RGB/Hex fills, background selection repair, and reversible per-bubble original restoration (`Restore bubble`).
+- **Canvas retouching tools.** Repair regions selected with the brush, rectangle, wand, or lasso. Use paint, fills, and halftone dots to retouch the page. Compare your work against the original or restore individual bubbles.
 - **15 Font Categories & Offline Font Library:** Automatic classification across 15 manga styles with 3x Lanczos supersampling, stretch (`10–400%`), rotation (`±180°`), manual outline stroke (`0–30 px`), 9 pinned favorite font slots (`1–9` shortcuts), 10 bundled TC manga font families, Swei B2/Toothpaste Black faces, and **2,056 Google Fonts families** downloadable on demand for offline use. [Font Library](docs/FONT_LIBRARY.md) · [Custom Fonts](docs/CUSTOM_FONTS.md)
 
 ### 4. Diagnostics, Safe Control & Update Checks
@@ -216,7 +215,7 @@ Load Images / PDF / CBZ ──▶ Bubble & Text Detection ──▶ Source OCR
 
 | Topic | Link | Topic | Link |
 | --- | --- | --- | --- |
-| **v2.6.0 Release & Migration** | [RELEASE-v2.6.0.md](docs/RELEASE-v2.6.0.md) | **Windows Packaging & Signing** | [WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md) |
+| **v2.6.1 Release & Migration** | [RELEASE-v2.6.1.md](docs/RELEASE-v2.6.1.md) | **Windows Packaging & Signing** | [WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md) |
 | **Context & Parallel Pipeline** | [CONTEXT_TRANSLATION.md](docs/CONTEXT_TRANSLATION.md) | **Multilingual & Custom OCR** | [MULTILINGUAL_OCR.md](docs/MULTILINGUAL_OCR.md) |
 | **PDF Editing & Export** | [PDF_EDITING.md](docs/PDF_EDITING.md) | **Font Library & Custom Fonts** | [FONT_LIBRARY.md](docs/FONT_LIBRARY.md) · [CUSTOM_FONTS.md](docs/CUSTOM_FONTS.md) |
 | **Live Preview & Performance** | [EDITOR_LIVE_PREVIEW.md](docs/EDITOR_LIVE_PREVIEW.md) · [EDITOR_PERFORMANCE.md](docs/EDITOR_PERFORMANCE.md) | **Architecture & Changelog** | [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CHANGELOG.md](CHANGELOG.md) |
@@ -301,9 +300,12 @@ ComiTrans
 
 </details>
 
-<details>
-<summary>Recent Release Summaries (v2.6.0 / v2.5.2 / v2.5.1 / v2.5.0)</summary>
+<a id="changelog"></a>
 
+<details>
+<summary>Recent Release Summaries (v2.6.1 / v2.6.0 / v2.5.2 / v2.5.1 / v2.5.0)</summary>
+
+- **v2.6.1.** Adds the repair brush, rectangle, magic wand, lasso, paintbrush and halftone tools, with an adjustable original-image overlay, double-click text editing, and undo and redo for unsaved page edits. [Release notes](docs/RELEASE-v2.6.1.md)
 - **v2.6.0 (2026-11-23):** Single-file Windows x64 NSIS Setup with bundled models, isolated subprocess model warm-up, quiet stable update indicator, Work Terminology, 1–3 page Trial runs & token/cost estimation, CBZ import/export, flat editor menus, block multi-select & cross-page Style Brush/undo, Book Transcript search/replace, single-bubble Retranslate, and 60fps monochrome motion across Paper & Night Ink themes. [Release notes](docs/RELEASE-v2.6.0.md)
 - **v2.5.2 (2026-11-17):** Rolling cross-page translation context with cache retention, OCR-forked sequential translation ∥ background repair Fork-Join pipeline, live workflow topology visualizer & per-page matrix, manual bubble frames, eyedropper & RGB fills, 9-slot favorite fonts (`1–9`), stretch/rotation/outline presets, deferred post-first-paint warmup, and fractional PDF export fixes. [Release notes](docs/RELEASE-v2.5.2.md)
 - **v2.5.1 (2026-11-10):** Night Ink dark theme, canvas click selection, draggable right inspector splitter, `F2` full-screen editor, `Z` zoom HUD, CUDA toggle guidance, CharSpot Small default Japanese OCR, and white-bubble fallback fill. [Release notes](docs/RELEASE-v2.5.1.md)
@@ -318,10 +320,10 @@ See [CHANGELOG.md](CHANGELOG.md) for the complete version history back to v1.x.
 ## FAQ
 
 **1. Do releases require Python or PyTorch?**
-No. The v2.6.0 Windows Setup bundles the runtime, fonts, and default ONNX models for out-of-the-box CPU inference. For NVIDIA GPU acceleration, follow the in-app links under Settings → Runtime & Output to install a compatible NVIDIA driver, CUDA 12, and cuDNN 9.
+No. Windows Setup bundles the runtime, fonts, and default ONNX models for out-of-the-box CPU inference. For NVIDIA GPU acceleration, follow the in-app links under Settings → Runtime & Output to install a compatible NVIDIA driver, CUDA 12, and cuDNN 9.
 
 **2. Where do models go?**
-The v2.6.0 Setup installs default models automatically alongside the app. Korean/English OCR models can be downloaded via `scripts/download_ocr_models.py` or copied from legacy packs; older ZIP releases keep models in `ComiTrans\comic-translate-ai\models\`.
+Setup installs default models automatically alongside the app. Korean/English OCR models can be downloaded via `scripts/download_ocr_models.py` or copied from legacy packs; older ZIP releases keep models in `ComiTrans\comic-translate-ai\models\`.
 
 **3. Why is English text not translated in Japanese mode?**
 Japanese local mode intentionally preserves detector-labeled English blocks and high-Latin-ratio OCR output. For English manga/comics, switch Source Language to English; Korean, English, and Custom OCR modes translate English regions normally (automatic mixed-language routing is not enabled).

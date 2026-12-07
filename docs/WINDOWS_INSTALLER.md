@@ -13,7 +13,7 @@
 静默安装使用 NSIS 的 `/S`（区分大小写）；`/D=` 必须放在命令最后，目录不加引号。首次安装时自动补上 `ComiTrans` 子目录，已安装版本沿用原目录。省略 `/D=` 时沿用现有目录或默认目录。`/LOG=` 指定 UTF-16LE 安装摘要日志，默认 `%TEMP%\ComiTrans-install.log`。兼容现有应用内更新使用的 `/quiet /norestart /log "路径"`，安装器不会主动重启系统。NSIS 不提供 MSI 事务回滚；失败后可重新安装或通过 Windows 设置卸载。若遇到旧版 NSIS 安装器的服务配置错误（1639），直接用修复版重新安装到原目录即可，无需删除用户数据。服务的创建、配置、启动和删除直接调用 Windows 服务接口，日志会记录失败操作与错误码。
 
 ```powershell
-.\ComiTrans-v2.6.0-x64-Setup.exe /S /LOG="D:\install.log" /D=D:\Apps\ComiTrans
+.\ComiTrans-v2.6.1-x64-Setup.exe /S /LOG="D:\install.log" /D=D:\Apps\ComiTrans
 & 'D:\Apps\ComiTrans\Uninstall.exe' /S
 ```
 

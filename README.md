@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#v260-更新概览">v2.6.0</a> ·
+  <a href="#v261-更新概览">v2.6.1</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#翻译前后对比">翻译对比</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -35,18 +35,17 @@ ComiTrans 是一款纯本地 PySide6 漫画翻译与嵌字桌面客户端。文�
 
 ---
 
-## v2.6.0 更新概览
+## v2.6.1 更新概览
 
-> [!NOTE]
-> v2.6.0 推出包含桌面客户端、中文字体与默认 ONNX 模型的单文件 Windows x64 安装向导，并完善了全书翻译工作流、精修批量排版、60fps 黑白动效与独立进程模型预热。
-> [完整发布说明与迁移指南](docs/RELEASE-v2.6.0.md) · [下载 v2.6.0 安装包](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.0) · [完整更新日志](CHANGELOG.md)
+精修画布新增修复画笔、套索和魔棒，可选中不规则区域再修补或填色。彩色画笔和网点工具用于补画，原图对照与撤回、重做用于检查和调整当前页的修改。
 
 | 模块 | 主要更新 |
 | --- | --- |
-| **Windows 安装与更新提示** | 单文件固实 LZMA NSIS Setup，内置程序、字体与默认模型，CPU 模式开箱可用；启动时后台查询 GitHub 最新正式版，仅存在更高版本时在顶栏「模型已就绪」左侧显示「有更新」按钮。 |
-| **术语库、试译估价与 CBZ** | 新增「作品术语库」（仅需填写固定译名并纳入当前作品断点指纹）；批前支持「试译」1–3 页，基于 API 返回 Token 统计真实用量并按单价估算整本费用；支持 CBZ 导入翻译与「导出 CBZ」。 |
-| **精修单层菜单与样式刷** | 顶部工具栏重整为无嵌套单层菜单（视图 / 文件 / 填色 / 管理）；支持列表/画布多选气泡、「取样式 / 样式刷 / 撤销样式」、跨页「全书译稿」查找替换与「重译气泡」。 |
-| **黑白动效与独立进程预热** | 引入 60fps 单色交互动效并统一纸白 / 夜墨双主题控件反馈；将检测与 LaMa 模型会话隔离至独立进程预热，脱离 Qt 主事件循环，启动加载期间界面可持续操作。 |
+| **选区与修补** | 矩形框选、套索、魔棒与修复画笔。修复画笔可以先涂出或擦除选区，再提交原分辨率修补。 |
+| **补画与网点** | 彩色画笔支持取色、直径、不透明度和直线，填色增加椭圆和色盘，网点支持预览并调整点距和点径。 |
+| **文字与对照** | 用文字工具双击文字框进入全屏编辑；原图可调透明度叠看，当前页的未保存改动可按顺序撤回、重做。 |
+
+[完整更新说明与升级指南](docs/RELEASE-v2.6.1.md) · [v2.6.1 发布页](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.1) · [更新日志](CHANGELOG.md)
 
 ---
 
@@ -54,9 +53,9 @@ ComiTrans 是一款纯本地 PySide6 漫画翻译与嵌字桌面客户端。文�
 
 界面采用现代黑白漫画杂志排印骨架：纯黑白灰对比、开放式分区、局部网点与 Skribble 字标，支持 **跟随系统 / 纸白 / 夜墨** 三种外观即时切换；夜墨仅作用于界面与画布周边，不改变漫画像素与导出结果。
 
-| v2.6.0 纸白主题 · 单层菜单与重译入口 | v2.6.0 夜墨主题 · 深色工作台与护眼画布 |
+| v2.6.1 纸白主题 · 修复画笔与选区 | v2.6.1 夜墨主题 · 修复画笔与选区 |
 | --- | --- |
-| ![v2.6.0 纸白主题精修界面](docs/ui-review/release-260-light.png) | ![v2.6.0 夜墨主题精修界面](docs/ui-review/release-260-dark.png) |
+| ![v2.6.1 纸白主题精修界面](docs/ui-review/release-261-light.png) | ![v2.6.1 夜墨主题精修界面](docs/ui-review/release-261-dark.png) |
 
 | Fork-Join 实时并行工作流（自动处理页） | 9 槽收藏字体、取色填色与排版控制 |
 | --- | --- |
@@ -109,17 +108,17 @@ ComiTrans 是一款纯本地 PySide6 漫画翻译与嵌字桌面客户端。文�
 
 无需预先安装 Python、PyTorch 或手动合并模型目录：
 
-1. **下载与校验**：前往 [v2.6.0 发布页](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.0) 下载 `ComiTrans-v2.6.0-x64-Setup.exe` 与 `SHA256SUMS.txt`，在 PowerShell 中核对 SHA-256 哈希一致：
+1. **下载与校验**：前往 [v2.6.1 发布页](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.1) 下载 `ComiTrans-v2.6.1-x64-Setup.exe` 与 `SHA256SUMS.txt`，在 PowerShell 中核对 SHA-256 哈希一致：
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\ComiTrans-v2.6.0-x64-Setup.exe
+   Get-FileHash -Algorithm SHA256 .\ComiTrans-v2.6.1-x64-Setup.exe
    Get-Content .\SHA256SUMS.txt
    ```
 
 2. **运行安装向导**：关闭运行中的旧版 ComiTrans，双击 Setup 安装。
-   - 当前安装包**未签名**，Windows 可能提示「未知发布者」，核对哈希后手动安装即可。
+   - 运行未签名的 Setup 时，Windows 可能提示「未知发布者」。请核对哈希后手动安装。
    - 用户配置、字体与默认输出保存在 `%LOCALAPPDATA%\ComiTrans`，覆盖升级与卸载均保留数据。
-   - 从 `v2.6.0-pre.1` 升级可直接运行新版 Setup；从旧版 MSI/WiX 迁移需先在系统「已安装的应用」卸载旧版；从 `v2.5.2` 等历史 ZIP 版迁移请参阅 [升级与迁移说明](docs/RELEASE-v2.6.0.md#从历史版本升级--迁移)。
+   - 从 `v2.6.0` 或 `v2.6.0-pre.1` 升级可直接运行新版 Setup；从旧版 MSI/WiX 迁移需先在系统「已安装的应用」卸载旧版；从 `v2.5.2` 等历史 ZIP 版迁移请参阅 [升级与迁移说明](docs/RELEASE-v2.6.1.md#windows-安装与升级)。
 3. **填写翻译服务与可选 GPU**：安装后 CPU 模式即可加载本地模型。打开「设置」填写翻译 API 密钥与模型即可开始；如需 NVIDIA GPU 加速，可在「设置 → 运行与输出 → GPU 安装说明与下载」按指引配置兼容驱动、CUDA 12 与 cuDNN 9（[GPU 配置指南](docs/GPU_SETUP.md)）。
 
 > [!NOTE]
@@ -166,7 +165,7 @@ Copy-Item comic-translate-ai/main/config.example.yaml comic-translate-ai/main/co
 - **单层菜单与高效画布**：单层收纳「视图」「文件」「填色」「管理」，配合连续长条视图、单页滚轮隔离、`F2` 全屏编辑与 `Z` 缩放工具。
 - **多选气泡与连续样式刷**：列表 `Ctrl`/`Shift` 或画布 `Ctrl` 点击/`Shift` 框选批量修改样式；支持「取样式」「应用样式到所选气泡」「样式刷」（跨页共享剪贴板、`Esc` 退出）及逐次「撤销样式」，保护译文文本与已还原原图气泡。
 - **全书译稿与单气泡重译**：通过「全书译稿」跨页查找替换译文；右侧「重译气泡」支持单独重译当前气泡。
-- **画布修图工具**：支持手工添加气泡框、图片取色（避开辅助线）、自定义 RGB/Hex 框选填色、自选区域修补、逐气泡「还原此气泡」（保存重开后仍可切换还原）及撤回修补。
+- **画布修图工具**。用修复画笔、矩形、魔棒或套索选区修补，使用彩色画笔、填色和漫画网点补画，并可叠看原图或逐气泡还原。
 - **15 类字体风格与离线字体库**：本地自动分类 15 类风格，采用 3 倍超采样 Lanczos 缩放，支持拉伸（`10%–400%`）、旋转（`±180°`）、描边（`0–30 px`）与白字黑边竖排预设；内置 9 槽收藏字体快捷栏（`1–9` 键）、10 套繁体漫画字体、4 款特黑漫画字体与 **2,056 族 Google Fonts** 按需下载离线目录。[字体库说明](docs/FONT_LIBRARY.md) · [自定义字体](docs/CUSTOM_FONTS.md)
 
 ### 4. 日志诊断、安全控制与更新提醒
@@ -216,7 +215,7 @@ Copy-Item comic-translate-ai/main/config.example.yaml comic-translate-ai/main/co
 
 | 主题 | 文档 | 主题 | 文档 |
 | --- | --- | --- | --- |
-| **v2.6.0 发布与迁移** | [RELEASE-v2.6.0.md](docs/RELEASE-v2.6.0.md) | **Windows 打包与签名** | [WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md) |
+| **v2.6.1 发布与迁移** | [RELEASE-v2.6.1.md](docs/RELEASE-v2.6.1.md) | **Windows 打包与签名** | [WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md) |
 | **上下文与并行流水线** | [CONTEXT_TRANSLATION.md](docs/CONTEXT_TRANSLATION.md) | **多语言与自定义 OCR** | [MULTILINGUAL_OCR.md](docs/MULTILINGUAL_OCR.md) |
 | **PDF 精修与项目导出** | [PDF_EDITING.md](docs/PDF_EDITING.md) | **字体库与自定义字体** | [FONT_LIBRARY.md](docs/FONT_LIBRARY.md) · [CUSTOM_FONTS.md](docs/CUSTOM_FONTS.md) |
 | **精修热预览与性能** | [EDITOR_LIVE_PREVIEW.md](docs/EDITOR_LIVE_PREVIEW.md) · [EDITOR_PERFORMANCE.md](docs/EDITOR_PERFORMANCE.md) | **整体架构与完整日志** | [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CHANGELOG.md](CHANGELOG.md) |
@@ -302,8 +301,9 @@ ComiTrans
 </details>
 
 <details>
-<summary>近期版本摘要（v2.6.0 / v2.5.2 / v2.5.1 / v2.5.0）</summary>
+<summary>近期版本摘要（v2.6.1 / v2.6.0 / v2.5.2 / v2.5.1 / v2.5.0）</summary>
 
+- **v2.6.1**。精修工具栏新增修复画笔、矩形、魔棒、套索、彩色画笔与网点，支持可调透明度的原图对照、双击编辑文字以及当前页未保存改动的撤回与重做。[发布说明](docs/RELEASE-v2.6.1.md)
 - **v2.6.0（2026-11-23）**：单文件 Windows x64 NSIS Setup（含默认模型）、独立进程模型预热、后台正式版更新提醒、作品术语库、1–3 页试译与 Token 消耗估算、CBZ 导入与导出、精修单层菜单重构、气泡多选与连续样式刷、全书译稿跨页查找替换、单气泡重译，以及 60fps 黑白墨韵动效与双主题统一。[发布说明](docs/RELEASE-v2.6.0.md)
 - **v2.5.2（2026-11-17）**：滚动翻译上下文与缓存保留、OCR 后按序翻译 ∥ 后台修补 Fork-Join 并行流水线、实时工作流拓扑图与逐页状态矩阵、手动画框/图片取色/RGB 填色/9 槽收藏字体/拉伸旋转描边预设、冷启动首帧优化与 PDF 边缘覆盖修复。[发布说明](docs/RELEASE-v2.5.2.md)
 - **v2.5.1（2026-11-10）**：夜墨深色主题、画布点选、右栏拖拽分隔、F2 全屏编辑、Z 缩放工具、CUDA 开关提示、CharSpot Small 默认日语 OCR 与白气泡涂白兜底。[发布说明](docs/RELEASE-v2.5.1.md)
@@ -318,10 +318,10 @@ ComiTrans
 ## 常见问题
 
 **1. 安装 Release 需要配置 Python 或 PyTorch 吗？**
-不需要。v2.6.0 Windows Setup 已内置运行环境、中文字体与默认 ONNX 模型，安装后即可用 CPU 推理。如需 NVIDIA GPU 加速，请按软件「设置 → 运行与输出」中的官方指引安装兼容的 NVIDIA 驱动、CUDA 12 和 cuDNN 9。
+不需要。Windows Setup 已内置运行环境、中文字体与默认 ONNX 模型，安装后即可用 CPU 推理。如需 NVIDIA GPU 加速，请按软件「设置 → 运行与输出」中的官方指引安装兼容的 NVIDIA 驱动、CUDA 12 和 cuDNN 9。
 
 **2. 模型存放在哪里？还需要单独下载模型包吗？**
-v2.6.0 Setup 会自动将默认模型安装到程序目录，无需再合并模型压缩包。韩语 / 英语 OCR 模型可通过源码脚本下载或在旧版模型包中复用；历史 ZIP 版请保持 `ComiTrans\comic-translate-ai\models\` 目录结构。
+新版 Setup 会自动将默认模型安装到程序目录，无需再合并模型压缩包。韩语 / 英语 OCR 模型可通过源码脚本下载或在旧版模型包中复用；历史 ZIP 版请保持 `ComiTrans\comic-translate-ai\models\` 目录结构。
 
 **3. 为什么日语模式下部分英文文本没有被翻译？**
 日语本地模式默认保留检测器标记的英文块以及拉丁字符占比较高的 OCR 结果。翻译纯英文页面时，请在工作台将「原文语言」切换为「英语」；韩语、英语及自定义 OCR 模式均会正常识别并翻译英文区域（自动混合语言路由尚未启用）。
