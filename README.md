@@ -16,6 +16,7 @@
   <img src="https://img.shields.io/badge/Stack-PySide6%20%7C%20ONNX%20Runtime-111111?style=flat-square&labelColor=f2f2f2" alt="PySide6 and ONNX Runtime">
   <img src="https://img.shields.io/badge/License-GPL--3.0-111111?style=flat-square&labelColor=f2f2f2" alt="GPL-3.0">
   <img src="https://img.shields.io/github/stars/Aaaaamadeus/ComiTrans?style=flat-square&color=111111&labelColor=f2f2f2" alt="GitHub Stars">
+  <img src="https://img.shields.io/github/downloads/Aaaaamadeus/ComiTrans/total?color=76bad9" alt="downloads">
 </p>
 
 <p>
