@@ -15,8 +15,8 @@
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-4b5563?style=flat-square&labelColor=f2f2f2" alt="Windows x64">
   <img src="https://img.shields.io/badge/Stack-PySide6%20%7C%20ONNX%20Runtime-334155?style=flat-square&labelColor=f2f2f2" alt="PySide6 and ONNX Runtime">
   <img src="https://img.shields.io/badge/License-GPL--3.0-475569?style=flat-square&labelColor=f2f2f2" alt="GPL-3.0">
-  <img src="https://img.shields.io/github/Stars/Aaaaamadeus/ComiTrans?style=flat-square&color=b45309&labelColor=f2f2f2" alt="GitHub Stars">
-  <img src="https://img.shields.io/github/Downloads/Aaaaamadeus/ComiTrans/total?style=flat-square&color=0369a1&labelColor=f2f2f2" alt="Downloads">
+  <img src="https://img.shields.io/github/stars/Aaaaamadeus/ComiTrans?style=flat-square&color=b45309&labelColor=f2f2f2" alt="GitHub Stars">
+  <img src="https://img.shields.io/github/downloads/Aaaaamadeus/ComiTrans/total?style=flat-square&color=0369a1&labelColor=f2f2f2" alt="Downloads">
 </p>
 
 <p>
