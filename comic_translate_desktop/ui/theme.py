@@ -309,7 +309,7 @@ QPushButton[role="primary"]:focus { border: 1px solid @secondary; }
 QPushButton[role="primary"]:hover { background: @black; }
 QPushButton[role="quiet"], QToolButton[role="quiet"] { border-color: transparent; background: transparent; color: @secondary; }
 QPushButton[role="nav"] { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-size: 15px; color: @secondary; }
-QPushButton[role="nav"]:checked { border-bottom: 2px solid @ink; color: @ink; background: transparent; font-weight: 700; }
+QPushButton[role="nav"]:checked { border-bottom: 2px solid @ink; color: @ink; background: transparent; }
 QPushButton[role="nav"]:hover { background: transparent; color: @ink; border-bottom-color: @rule; }
 QPushButton[role="nav"]:checked:hover { border-bottom-color: @ink; }
 QPushButton[role="nav"][animatedIndicator="true"]:checked,

@@ -20,7 +20,7 @@ from PySide6.QtCore import QSettings, QTimer, QPointF, Qt, QEvent, QRect
 from PySide6.QtGui import QFontInfo, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (QApplication, QWidget, QToolButton, QLabel, QAbstractSpinBox,
-                               QComboBox, QPushButton, QCheckBox, QGroupBox)
+                               QComboBox, QPushButton, QCheckBox, QGroupBox, QStyle, QStyleOptionButton)
 
 from comic_translate_core.restoration import save_original
 from comic_translate_desktop import config
@@ -119,6 +119,12 @@ def main():
                 assert gap >= 0, (first.objectName() or first.text(), second.objectName() or second.text())
             for widget in header_widgets:
                 check_action(window, widget)
+                if widget in (window._nav_auto, window._nav_editor):
+                    option = QStyleOptionButton()
+                    widget.initStyleOption(option)
+                    contents = widget.style().subElementRect(QStyle.SE_PushButtonContents, option, widget)
+                    assert contents.width() >= widget.fontMetrics().horizontalAdvance(widget.text()), (
+                        widget.text(), contents.width())
             if name == 'automatic':
                 report['topbar_geometry'] = {widget.objectName() or widget.text(): widget.geometry().getRect()
                                             for widget in (window._brand_title, window._nav_auto, window._nav_editor,
