@@ -1014,5 +1014,21 @@
   "导入带布局数据的译稿，或从自动处理结果进入精修。": "Import translated pages with layout data or open results from the translation workspace.",
   "CBZ 中没有可读取的漫画图片": "This CBZ contains no readable comic images",
   "没有可导出的漫画页": "There are no comic pages to export",
-  "漫画文件 (*.png *.jpg *.jpeg *.webp *.bmp *.pdf *.cbz *.json *.comitrans)": "Comics (*.png *.jpg *.jpeg *.webp *.bmp *.pdf *.cbz *.json *.comitrans)"
+  "漫画文件 (*.png *.jpg *.jpeg *.webp *.bmp *.pdf *.cbz *.json *.comitrans)": "Comics (*.png *.jpg *.jpeg *.webp *.bmp *.pdf *.cbz *.json *.comitrans)",
+  "水印与署名": "Watermark and signature",
+  "在每次翻译任务最后一页右下角添加 @ComiTrans 字标，可选在水印左侧添加三行横排署名；嵌字精修页也可按页单独增删水印。": "Adds the @ComiTrans wordmark to the lower-right corner of the last page in each translation task, with an optional 3-line signature to its left. You can also toggle the watermark per page in the Typesetting editor.",
+  "在每次翻译任务最后一页右下角添加 @ComiTrans 字标，嵌字精修页也可按页单独添加或去除。取消勾选并保存可关闭。": "Adds the @ComiTrans wordmark to the lower-right corner of the last page in each translation task. Can also be toggled per page in the Typesetting editor. Uncheck and save to turn off.",
+  "添加署名（位于最后一页水印左侧）": "Add credit signature (to the left of the last page's watermark)",
+  "开启后在每次翻译任务最后一页的水印左侧添加三行横排、左对齐的署名气泡框，可在嵌字精修页继续修改。": "Adds a 3-line left-aligned horizontal credit bubble to the left of the watermark on the last page of each translation task. Editable in the Typesetting page.",
+  "留空默认使用当前翻译模型名": "Leave empty to use the current translation model name",
+  "留空仅显示 ComiTrans；填写后显示 ComiTrans+署名": "Leave empty for ComiTrans only; fill to show ComiTrans+signature",
+  "留空默认沿用嵌字署名": "Leave empty to reuse the typesetter signature",
+  "翻译署名": "Translator",
+  "嵌字署名": "Typesetter",
+  "校对署名": "Proofreader",
+  "署名预览": "Signature preview",
+  "水印": "Watermark",
+  "为当前页添加或去除 @ComiTrans 水印（保存图片后写入）": "Add or remove the @ComiTrans watermark on this page (written when saving)",
+  "已为当前页添加水印 · 未保存。": "Watermark added to current page · unsaved.",
+  "已去除当前页水印 · 未保存。": "Watermark removed from current page · unsaved."
 }

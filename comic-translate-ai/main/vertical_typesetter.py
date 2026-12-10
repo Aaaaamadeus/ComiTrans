@@ -425,6 +425,7 @@ class VerticalTypesetter:
         stroke_width,
         fill=None,
         stroke_fill="white",
+        left_x=None,
     ):
         fill = self.color if fill is None else fill
         runs = self._horizontal_runs(text, font_style, font_size)
@@ -450,7 +451,7 @@ class VerticalTypesetter:
             top = min(top, bbox[1])
             bottom = max(bottom, bbox[3])
         baseline_y = center_y - (top + bottom) / 2
-        current_x = center_x - total_width / 2
+        current_x = center_x - total_width / 2 if left_x is None else left_x
         for (font, run_text), width in zip(runs, widths):
             try:
                 draw.text(
@@ -505,6 +506,7 @@ class VerticalTypesetter:
         manual_layout=False,
         text_effect="auto",
         vertical_alignment="center",
+        horizontal_alignment="center",
         text_color=None,
         source_outline_ratio=None,
         composite=True,
@@ -774,6 +776,11 @@ class VerticalTypesetter:
                 row_height = max(1, best_size)
                 total_height = len(columns) * row_height + (len(columns) - 1) * best_col_spacing
                 current_row_center_y = center_y - total_height / 2 + row_height / 2
+                row_left_x = (
+                    (center_x - box_width / 2 + GLOBAL_OFFSET_X - render_left) * render_scale
+                    if horizontal_alignment == "left"
+                    else None
+                )
                 for row_text in columns:
                     self._draw_horizontal_row(
                         draw,
@@ -790,6 +797,7 @@ class VerticalTypesetter:
                         scaled_stroke_width,
                         fill=text_color,
                         stroke_fill=stroke_color,
+                        left_x=row_left_x,
                     )
                     current_row_center_y += row_height + best_col_spacing
 

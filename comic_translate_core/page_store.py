@@ -52,11 +52,31 @@ class PageWriteTransaction:
         self._directory.cleanup()
 
 
+def page_meta_path(layout_path) -> Path:
+    path = Path(layout_path)
+    stem = path.stem[:-7] if path.stem.endswith('_layout') else path.stem
+    return path.with_name(f'{stem}_meta.json')
+
+
+def read_page_meta(layout_path) -> dict:
+    path = page_meta_path(layout_path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
 def save_page_files(rendered, output_path, items, layout_path, cleaned=None, cleaned_path=None,
-                    original=None, original_path=None):
+                    original=None, original_path=None, page_meta=None):
     with PageWriteTransaction(output_path) as store:
         rendered.save(store.stage(output_path))
         store.stage(layout_path).write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding='utf-8')
+        if page_meta is not None:
+            store.stage(page_meta_path(layout_path)).write_text(
+                json.dumps(page_meta, ensure_ascii=False, indent=2), encoding='utf-8')
         if cleaned is not None:
             cleaned.save(store.stage(cleaned_path))
         if original is not None:

@@ -8,6 +8,7 @@ from PIL import Image
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, QSize, Qt, Slot
 from PySide6.QtGui import QImageReader
 
+from comic_translate_core.page_store import read_page_meta
 from .pdf_project import load_pdf_project, read_project
 
 
@@ -92,6 +93,7 @@ class PageData:
     cleaned: object
     items: list
     error: str = ''
+    watermark_enabled: object = None
 
 
 def read_page(path, settings=None, cancelled=lambda: False):
@@ -113,7 +115,9 @@ def read_page(path, settings=None, cancelled=lambda: False):
             raise ValueError('布局数据格式不正确')
         with Image.open(cleaned_path) as image:
             cleaned = image.convert('RGB')
-        data = PageData(preview, cleaned, items)
+        meta = read_page_meta(layout_path)
+        wm = meta.get('watermark_enabled') if isinstance(meta.get('watermark_enabled'), bool) else None
+        data = PageData(preview, cleaned, items, watermark_enabled=wm)
         if settings is not None:
             prepare_legacy_regions(data, settings)
         return data
@@ -201,8 +205,12 @@ class SaveRequest:
     cleaned_path: Path
     original: object = None
     original_path: object = None
+    page_meta: object = None
 
     def write(self, writer):
-        writer(self.rendered, self.output, self.items, self.layout, self.cleaned, self.cleaned_path,
-               self.original, self.original_path)
+        args = [self.rendered, self.output, self.items, self.layout, self.cleaned, self.cleaned_path,
+                self.original, self.original_path]
+        if self.page_meta is not None:
+            args.append(self.page_meta)
+        writer(*args)
         return self

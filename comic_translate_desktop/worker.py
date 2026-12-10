@@ -115,6 +115,7 @@ class BatchWorker(QThread):
         self._pdf_renderer = None
         self._cbz_reader = None
         self._reader_document = None
+        self._last_page = None
         self._usage_meter = UsageMeter(lambda usage: self._emit_workflow('usage', usage=usage))
         self.usage_report = {}
         self._trial_limit = max(0, min(3, int(self._config.get('trial_page_limit') or 0)))
@@ -181,6 +182,10 @@ class BatchWorker(QThread):
         pipeline.cancel_callback = self._is_stopped
         pipeline.progress_callback = self._emit_stage
         pipeline.watermark_enabled = bool(self._config.get("watermark_enabled", True))
+        pipeline.signature_enabled = bool(self._config.get("signature_enabled", False))
+        pipeline.signature_translator = str(self._config.get("signature_translator") or "").strip()
+        pipeline.signature_typesetter = str(self._config.get("signature_typesetter") or "").strip()
+        pipeline.signature_proofreader = str(self._config.get("signature_proofreader") or "").strip()
         fonts = self._config.get('font_map')
         typesetter = getattr(pipeline, 'typesetter', None)
         fallbacks = tuple(self._config.get('font_fallbacks') or ())
@@ -247,6 +252,11 @@ class BatchWorker(QThread):
                                        and not self._config.get('translation_font_active', False)),
                 disable_thinking=self._config.get("disable_thinking", True),
                 font_probe_samples=self._config.get("font_probe_samples", 3),
+                watermark_enabled=bool(self._config.get("watermark_enabled", True)),
+                signature_enabled=bool(self._config.get("signature_enabled", False)),
+                signature_translator=self._config.get("signature_translator", ""),
+                signature_typesetter=self._config.get("signature_typesetter", ""),
+                signature_proofreader=self._config.get("signature_proofreader", ""),
                 progress_callback=self._emit_stage,
                 cancel_callback=self._is_stopped,
             )
@@ -274,7 +284,12 @@ class BatchWorker(QThread):
             try:
                 if not input_path.exists():
                     raise FileNotFoundError(f"文件不存在: {input_path}")
-                document.checkpoint = DocumentCheckpoint(input_path, document.output_path, self._config)
+                checkpoint_cfg = self._config
+                if index < len(self._files) and (
+                    self._config.get("watermark_enabled", True) or self._config.get("signature_enabled", False)
+                ):
+                    checkpoint_cfg = {**self._config, "_non_last_document": True}
+                document.checkpoint = DocumentCheckpoint(input_path, document.output_path, checkpoint_cfg)
                 if suffix in PROJECT_EXTS:
                     source_dir = document.checkpoint.project_directory()
                     if source_dir is None:
@@ -520,8 +535,17 @@ class BatchWorker(QThread):
                     document_index=page.document.index,
                 )
             started = perf_counter()
-            with inference_cancellation(self._check_cancelled):
-                self._pipeline.finish_comic_page(str(page.output_path), prepared, translations)
+            configured_wm = bool(self._config.get("watermark_enabled", True))
+            configured_sig = bool(self._config.get("signature_enabled", False))
+            is_last = (page is self._last_page) if self._last_page is not None else True
+            self._pipeline.watermark_enabled = configured_wm and is_last
+            self._pipeline.signature_enabled = configured_sig and is_last
+            try:
+                with inference_cancellation(self._check_cancelled):
+                    self._pipeline.finish_comic_page(str(page.output_path), prepared, translations)
+            finally:
+                self._pipeline.watermark_enabled = configured_wm
+                self._pipeline.signature_enabled = configured_sig
             self.log.emit(f'[耗时] {label}: 修补、嵌字与保存 {perf_counter() - started:.2f} 秒')
             page.document.checkpoint.mark_completed(page.page_number)
             page.completed = True
@@ -576,6 +600,7 @@ class BatchWorker(QThread):
             self._output_dir.mkdir(parents=True, exist_ok=True)
             documents = self._make_document_jobs()
             page_jobs = [page for document in documents for page in document.pages]
+            self._last_page = page_jobs[-1] if page_jobs else None
             processing_started = perf_counter()
             completed_pages = sum(page.resumed for page in page_jobs)
             self.page_progress.emit(completed_pages, len(page_jobs))

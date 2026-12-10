@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from comic_translate_core.languages import SOURCE_LANGUAGES
+from comic_translate_core.signature import format_signature_text
 from ..config import mask_api_key
 from ..i18n import UI_LANGUAGES, tr
 from .advanced_config import AdvancedConfigSection
@@ -102,12 +103,45 @@ class ApiConfigPage(QWidget):
         root.addWidget(api_card)
 
         watermark_card, watermark_layout = self._make_card(
-            '输出水印',
-            '在输出图片和 PDF 每页右下角添加小号半透明字标，精修保存时同样生效。取消勾选并保存可关闭。',
+            '水印与署名',
+            '在每次翻译任务最后一页右下角添加 @ComiTrans 字标，可选在水印左侧添加三行横排署名；嵌字精修页也可按页单独增删水印。',
         )
         self._watermark_check = QCheckBox(tr('添加 @ComiTrans 水印（默认开启）'))
-        self._watermark_check.setToolTip(tr('在输出图片和 PDF 每页右下角添加小号半透明字标，精修保存时同样生效。取消勾选并保存可关闭。'))
+        self._watermark_check.setToolTip(tr('在每次翻译任务最后一页右下角添加 @ComiTrans 字标，嵌字精修页也可按页单独添加或去除。取消勾选并保存可关闭。'))
         watermark_layout.addWidget(self._watermark_check)
+        self._signature_check = QCheckBox(tr('添加署名（位于最后一页水印左侧）'))
+        self._signature_check.setToolTip(tr('开启后在每次翻译任务最后一页的水印左侧添加三行横排、左对齐的署名气泡框，可在嵌字精修页继续修改。'))
+        self._signature_check.toggled.connect(self._refresh_signature_state)
+        watermark_layout.addWidget(self._signature_check)
+
+        self._signature_fields = QWidget()
+        sig_form = QFormLayout(self._signature_fields)
+        sig_form.setContentsMargins(20, 4, 0, 0)
+        self._style_form(sig_form)
+        self._signature_translator_input = QLineEdit()
+        self._signature_translator_input.setPlaceholderText(tr('留空默认使用当前翻译模型名'))
+        self._signature_typesetter_input = QLineEdit()
+        self._signature_typesetter_input.setPlaceholderText(tr('留空仅显示 ComiTrans；填写后显示 ComiTrans+署名'))
+        typesetter_row = QHBoxLayout()
+        typesetter_row.setSpacing(6)
+        typesetter_prefix = QLabel('ComiTrans +')
+        typesetter_prefix.setProperty('muted', True)
+        typesetter_row.addWidget(typesetter_prefix)
+        typesetter_row.addWidget(self._signature_typesetter_input, 1)
+        self._signature_proofreader_input = QLineEdit()
+        self._signature_proofreader_input.setPlaceholderText(tr('留空默认沿用嵌字署名'))
+        self._signature_preview = QLabel()
+        self._signature_preview.setWordWrap(True)
+        self._signature_preview.setProperty('muted', True)
+        self._signature_preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        sig_form.addRow(tr('翻译署名'), self._signature_translator_input)
+        sig_form.addRow(tr('嵌字署名'), typesetter_row)
+        sig_form.addRow(tr('校对署名'), self._signature_proofreader_input)
+        sig_form.addRow(tr('署名预览'), self._signature_preview)
+        for field in (self._model_input, self._signature_translator_input,
+                      self._signature_typesetter_input, self._signature_proofreader_input):
+            field.textChanged.connect(self._refresh_signature_preview)
+        watermark_layout.addWidget(self._signature_fields)
         root.addWidget(watermark_card)
 
         interface_card, interface_layout = self._make_card('界面语言')
@@ -441,6 +475,11 @@ class ApiConfigPage(QWidget):
         self._refresh_custom_visibility()
         self._output_input.setText(config.get('page_output_dir', ''))
         self._watermark_check.setChecked(bool(config.get('watermark_enabled', True)))
+        self._signature_check.setChecked(bool(config.get('signature_enabled', False)))
+        self._signature_translator_input.setText(config.get('signature_translator') or '')
+        self._signature_typesetter_input.setText(config.get('signature_typesetter') or '')
+        self._signature_proofreader_input.setText(config.get('signature_proofreader') or '')
+        self._refresh_signature_state()
         self._output_input.setToolTip(self._output_input.text())
         self._output_input.setCursorPosition(len(self._output_input.text()))
         self._issue_input.setText(config.get('issue_url', ''))
@@ -459,6 +498,19 @@ class ApiConfigPage(QWidget):
         self._loading_config = False
         self._save_status.setText(tr('修改后点击保存，下次任务生效'))
 
+    def _refresh_signature_state(self) -> None:
+        self._signature_fields.setEnabled(self._signature_check.isChecked())
+        self._refresh_signature_preview()
+
+    def _refresh_signature_preview(self) -> None:
+        text = format_signature_text({
+            'signature_translator': self._signature_translator_input.text(),
+            'signature_typesetter': self._signature_typesetter_input.text(),
+            'signature_proofreader': self._signature_proofreader_input.text(),
+            'translation_model': self._model_input.text(),
+        })
+        self._signature_preview.setText(text)
+
     def values(self) -> dict:
         data = {
             'ui_language': self._ui_language.currentData(),
@@ -469,6 +521,10 @@ class ApiConfigPage(QWidget):
             'multimodal_font_probe': self._font_probe_check.isChecked(),
             'disable_thinking': self._no_thinking_check.isChecked(),
             'watermark_enabled': self._watermark_check.isChecked(),
+            'signature_enabled': self._signature_check.isChecked(),
+            'signature_translator': self._signature_translator_input.text().strip(),
+            'signature_typesetter': self._signature_typesetter_input.text().strip(),
+            'signature_proofreader': self._signature_proofreader_input.text().strip(),
             'use_gpu': self._gpu_check.isChecked(),
             'ocr_backend': self._ocr_backend.currentData(),
             'source_language': self._source_language.currentData(),
