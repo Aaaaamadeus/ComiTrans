@@ -5,7 +5,7 @@ import sys
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
-from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl
+from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl, QSignalBlocker
 from PySide6.QtGui import QAction, QDesktopServices, QColor, QFont, QPainter, QPixmap, QIcon, QImageReader, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy, QTabWidget, QCheckBox, QToolButton, QApplication, QLineEdit, QTextEdit, QAbstractSpinBox, QAbstractButton, QAbstractItemView, QStyledItemDelegate, QStyle)
 from ..config import load_ai_config, MAIN_DIR
@@ -174,6 +174,7 @@ class EditorPage(QWidget):
         self._edit_history = PageEditHistory()
         self._cleaned_image = None
         self._original_image = None
+        self._page_watermark_enabled = None
         self._original_compare_pixmap = None
         self._repair_history = []
         self._repair_redo = []
@@ -580,6 +581,13 @@ class EditorPage(QWidget):
         self._link_original_action.setToolTip(tr('旧结果缺少原图时，选择该页处理前的同尺寸原图。'))
         self._link_original_action.setEnabled(False)
         self._file_menu_btn.setMenu(self._file_menu)
+        self._watermark_btn = QPushButton(tr('水印'))
+        self._watermark_btn.setCheckable(True)
+        self._watermark_btn.setProperty('compact', True)
+        self._watermark_btn.setProperty('role', 'chip')
+        self._watermark_btn.setToolTip(tr('为当前页添加或去除 @ComiTrans 水印（保存图片后写入）'))
+        self._watermark_btn.toggled.connect(self._toggle_page_watermark)
+        toolbar.addWidget(self._watermark_btn)
         toolbar.addWidget(self._file_menu_btn)
 
         self._save_btn = QPushButton(tr('保存图片'))
@@ -2259,6 +2267,8 @@ class EditorPage(QWidget):
         self._rendered = None
         self._cleaned_image = None
         self._original_image = None
+        self._page_watermark_enabled = None
+        self._sync_watermark_button(False)
         self._preview_dirty = False
         self._layer_cache.clear()
         self.block_list.clear()
@@ -2510,6 +2520,15 @@ class EditorPage(QWidget):
         self.page_list.setCurrentItem(page_item)
         self.page_list.blockSignals(False)
         self.preview.set_page_pixmap(path, QPixmap.fromImage(_payload.preview))
+        if _payload.cleaned is not None:
+            self._page_watermark_enabled = (
+                _payload.watermark_enabled
+                if isinstance(_payload.watermark_enabled, bool)
+                else bool(self.config.get('watermark_enabled', True))
+            )
+        else:
+            self._page_watermark_enabled = None
+        self._sync_watermark_button(bool(self._page_watermark_enabled))
         try:
             if _payload.error:
                 raise ValueError(_payload.error)
@@ -2761,6 +2780,15 @@ class EditorPage(QWidget):
         self._refresh_page_dirty_label()
         self._update_edit_history_actions()
 
+    def _mark_page_dirty(self):
+        self._edit_revision += 1
+        self._dirty = True
+        self._preview_dirty = True
+        if self.output_path is not None:
+            self._status.setText(tr('● 未保存修改 · {_0}', _0=self.output_path.name))
+        self._refresh_page_dirty_label()
+        self._update_edit_history_actions()
+
     def _insert_line_break(self):
         if self._loaded_row < 0:
             return
@@ -2872,7 +2900,7 @@ class EditorPage(QWidget):
                 layers.append(self._layer_cache[row][1:4])
         original = self._get_original_image() if any(i.get('restore_original') for i in self.items) else None
         revised_image, _ = compose_page(self._cleaned_image, self._rendered, layers, [crop],
-            watermark=bool(self.config.get('watermark_enabled', True)),
+            watermark=self._effective_watermark_enabled(),
             original=original, items=self.items, copy_previous=True)
         return current, preview(revised_image)
 
@@ -3298,12 +3326,50 @@ class EditorPage(QWidget):
         self._preview_dirty = False
         return True
 
+    def _effective_watermark_enabled(self) -> bool:
+        if isinstance(self._page_watermark_enabled, bool):
+            return self._page_watermark_enabled
+        return bool(self.config.get('watermark_enabled', True))
+
+    def _sync_watermark_button(self, checked: bool) -> None:
+        with QSignalBlocker(self._watermark_btn):
+            self._watermark_btn.setChecked(bool(checked))
+
+    def _toggle_page_watermark(self, checked: bool) -> None:
+        if self._loading or self._cleaned_image is None:
+            return
+        self.set_page_watermark_enabled(bool(checked))
+
+    def set_page_watermark_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        self._sync_watermark_button(enabled)
+        if self._cleaned_image is None:
+            self._page_watermark_enabled = None
+            return
+        if self._page_watermark_enabled is enabled:
+            return
+        self._page_watermark_enabled = enabled
+        if self.items:
+            self._mark_dirty()
+        else:
+            self._mark_page_dirty()
+        if self.apply_changes():
+            self._status.setText(
+                tr('已为当前页添加水印 · 未保存。') if enabled else tr('已去除当前页水印 · 未保存。')
+            )
+
     def set_watermark_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
         if bool(self.config.get('watermark_enabled', True)) == enabled:
             return
         self.config['watermark_enabled'] = enabled
-        if self.items and self.cleaned_path is not None and self.cleaned_path.is_file():
-            self._mark_dirty()
+        if self._cleaned_image is not None:
+            self._page_watermark_enabled = enabled
+            self._sync_watermark_button(enabled)
+            if self.items:
+                self._mark_dirty()
+            else:
+                self._mark_page_dirty()
             self.apply_changes()
 
     def set_translation_fonts(self, settings: dict) -> None:
@@ -3405,6 +3471,7 @@ class EditorPage(QWidget):
         self._original_compare_action.setEnabled(has_original)
         self._repair_undo.setEnabled(ready and (bool(self._repair_history) or can_restore))
         self._repair_redo_action.setEnabled(ready and (bool(self._repair_redo) or self._has_background_redo()))
+        self._watermark_btn.setEnabled(ready)
         self._save_btn.setEnabled(ready)
         if self._export_worker is None:
             can_export = self.output_path is not None and not busy and not self.page_io_busy
@@ -3819,6 +3886,7 @@ class EditorPage(QWidget):
             text_effect=item.get('text_effect', 'auto'),
             source_outline_ratio=item.get('source_outline_ratio'),
             vertical_alignment=item.get('vertical_alignment', 'center'),
+            horizontal_alignment=item.get('horizontal_alignment', 'center'),
             text_color=normalize_text_color(item.get('text_color')),
             outline_width=outline_width(item), composite=False)
         return transform_layer(typesetter.last_render_layer, text_transform(item))
@@ -3830,7 +3898,7 @@ class EditorPage(QWidget):
         prior = getattr(self, '_render_layers', {})
         signatures, layers, changed = {}, [], []
         full = self._rendered is None or not self._layer_cache
-        mode = (bool(self.config.get('watermark_enabled', True)),
+        mode = (self._effective_watermark_enabled(),
                 tuple((i, bool(item.get('restore_original'))) for i, item in enumerate(self.items)))
         # Restored-region protection depends on neighboring bubble geometry as well as glyph bounds.
         full = full or mode != getattr(self, '_render_mode', None) or any(restored for _, restored in mode[1])
@@ -3847,7 +3915,8 @@ class EditorPage(QWidget):
                    size, bool(item.get('non_bubble', False)),
                    typesetter.font_map.get(item.get('style', 'dialogue')), item.get('text_effect', 'auto'),
                    item.get('source_outline_ratio'),
-                   item.get('vertical_alignment', 'center'), normalize_text_color(item.get('text_color')),
+                   item.get('vertical_alignment', 'center'), item.get('horizontal_alignment', 'center'),
+                   normalize_text_color(item.get('text_color')),
                    text_transform(item), outline_width(item))
             cached = self._layer_cache.get(index)
             if cached is not None and cached[0] == key:
@@ -4019,7 +4088,8 @@ class EditorPage(QWidget):
             original = self._get_original_image()
         return SaveRequest(self._rendered, output, deepcopy(self.items), layout,
             self._cleaned_image if self._repair_history or original is not None else None,
-            cleaned, original, original_path)
+            cleaned, original, original_path,
+            page_meta={'watermark_enabled': self._effective_watermark_enabled()})
 
     def _saved(self, request, previous, revision, history_boundary, saved_styles):
         if self.output_path != previous:
