@@ -23,7 +23,8 @@ from comic_translate_core.translation_format import (
 )
 from comic_translate_core.background_reconstruction import reconstruct_background
 from comic_translate_core.restoration import make_region, original_snapshot_path, pdf_original_path
-from comic_translate_core.page_store import PageWriteTransaction
+from comic_translate_core.page_store import PageWriteTransaction, page_meta_path
+from comic_translate_core.signature import build_signature_item, format_signature_text
 from comic_translate_core.text_mask import AdaptiveTextMask, MaskRequest, validate_result
 from vertical_typesetter import VerticalTypesetter
 from comic_translate_core.languages import source_language, source_language_name
@@ -99,6 +100,10 @@ class ComicTranslatorPipeline:
                  cancel_callback=None,
                  ocr_config=None,
                  watermark_enabled=True,
+                 signature_enabled=False,
+                 signature_translator="",
+                 signature_typesetter="",
+                 signature_proofreader="",
                  fallback_fonts=None,
                  target_language="zh-Hans",
                  vertical_alignment="center",
@@ -124,6 +129,10 @@ class ComicTranslatorPipeline:
         # 字体判别的多采样投票次数（≥2 时过半才采纳，用于收敛单次判定的抖动）
         self.font_probe_samples = int(font_probe_samples or 1)
         self.watermark_enabled = bool(watermark_enabled)
+        self.signature_enabled = bool(signature_enabled)
+        self.signature_translator = str(signature_translator or "").strip()
+        self.signature_typesetter = str(signature_typesetter or "").strip()
+        self.signature_proofreader = str(signature_proofreader or "").strip()
         self.progress_callback = progress_callback
         self.cancel_callback = cancel_callback
         self.text_mask_generator = text_mask_generator or AdaptiveTextMask()
@@ -761,12 +770,58 @@ class ComicTranslatorPipeline:
                         raise TypesettingError(f'第 {idx + 1} 个气泡嵌字失败：{exc}') from exc
             for item in layout_items:
                 item["rendered_font_size"] = rendered_sizes.get(item["index"])
+            apply_wm = bool(getattr(self, "watermark_enabled", True))
+            apply_sig = bool(getattr(self, "signature_enabled", False))
+            if apply_sig:
+                sig_text = format_signature_text(
+                    {
+                        "signature_translator": getattr(self, "signature_translator", ""),
+                        "signature_typesetter": getattr(self, "signature_typesetter", ""),
+                        "signature_proofreader": getattr(self, "signature_proofreader", ""),
+                    },
+                    translation_model=getattr(self, "translation_model", "") or "",
+                )
+                typesetter = getattr(self, "typesetter", None)
+                sig_item = build_signature_item(
+                    final_canvas.size,
+                    sig_text,
+                    index=len(layout_items),
+                    typesetter=typesetter,
+                    text_color=normalize_text_color(getattr(self, "text_color", None)),
+                    has_watermark=apply_wm,
+                )
+                if typesetter is not None:
+                    try:
+                        final_canvas = typesetter.draw_text(
+                            final_canvas,
+                            sig_item["box"],
+                            sig_item["text"],
+                            sig_item["style"],
+                            direction=0,
+                            target_font_size=sig_item["font_size"],
+                            non_bubble=True,
+                            manual_layout=True,
+                            vertical_alignment=sig_item["vertical_alignment"],
+                            horizontal_alignment=sig_item["horizontal_alignment"],
+                            text_color=sig_item["text_color"],
+                            text_effect=sig_item["text_effect"],
+                        )
+                        sig_item["rendered_font_size"] = getattr(
+                            typesetter, "last_font_size", sig_item["font_size"]
+                        )
+                    except TaskCancelledError:
+                        raise
+                    except Exception as exc:
+                        raise TypesettingError(f'署名气泡嵌字失败：{exc}') from exc
+                layout_items.append(sig_item)
             with open(store.stage(layout_path), "w", encoding="utf-8") as f:
                 json.dump(layout_items, f, ensure_ascii=False, indent=2)
+            with open(store.stage(page_meta_path(layout_path)), "w", encoding="utf-8") as f:
+                json.dump({"watermark_enabled": apply_wm}, f, ensure_ascii=False, indent=2)
             # 6. 保存
             self._check_cancelled()
             self._report_progress("typeset", "排版完成")
-            final_canvas = apply_watermark(final_canvas, enabled=getattr(self, "watermark_enabled", True), in_place=True)
+            final_canvas = apply_watermark(final_canvas, enabled=apply_wm, in_place=True)
             final_canvas.save(store.stage(output_path))
             original_path = original_snapshot_path(output_path)
             pdf_source = pdf_original_path(output_path)

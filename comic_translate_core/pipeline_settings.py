@@ -32,3 +32,8 @@ def apply_runtime_settings(pipeline, config):
     pipeline.multimodal_font_probe = bool(config.get('multimodal_font_probe', False)
                                           and not config.get('translation_font_active', False))
     pipeline.font_probe_samples = int(config.get('font_probe_samples') or 3)
+    pipeline.watermark_enabled = bool(config.get('watermark_enabled', True))
+    pipeline.signature_enabled = bool(config.get('signature_enabled', False))
+    pipeline.signature_translator = str(config.get('signature_translator') or '').strip()
+    pipeline.signature_typesetter = str(config.get('signature_typesetter') or '').strip()
+    pipeline.signature_proofreader = str(config.get('signature_proofreader') or '').strip()

@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 WATERMARK_TEXT = "@ComiTrans"
+WATERMARK_FILL_ALPHA = 192
+WATERMARK_STROKE_ALPHA = 222
 FONT_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) / "assets/ui/fonts/Skribble.ttf"
 
 
@@ -24,8 +26,8 @@ def _wordmark(width: int) -> Image.Image:
     left, top, right, bottom = font.getbbox(WATERMARK_TEXT, stroke_width=stroke)
     layer = Image.new("RGBA", (right - left, bottom - top))
     ImageDraw.Draw(layer).text(
-        (-left, -top), WATERMARK_TEXT, font=font, fill=(40, 40, 40, 90),
-        stroke_width=stroke, stroke_fill=(255, 255, 255, 120),
+        (-left, -top), WATERMARK_TEXT, font=font, fill=(40, 40, 40, WATERMARK_FILL_ALPHA),
+        stroke_width=stroke, stroke_fill=(255, 255, 255, WATERMARK_STROKE_ALPHA),
     )
     height = max(1, round(layer.height * width / layer.width))
     return layer.resize((width, height), Image.Resampling.LANCZOS)
