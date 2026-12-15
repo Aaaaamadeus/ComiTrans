@@ -267,18 +267,19 @@ class EditorUiRedesignTests(unittest.TestCase):
         window._add_paths([str(page)])
         window.resize(820, 480)
         self.app.processEvents()
-        window._pref_toggle.click()
+        window._pref_toggle.setChecked(True)
+        window._section_advanced.set_expanded(True)
         QTest.qWait(50)
 
         self.assertTrue(window._pref_container.isVisible())
-        card = window.findChild(type(window._pref_container.parentWidget()), 'controlCard')
+        card = window.findChild(type(window._settings_panel), 'settingsInspector')
         self.assertIsNotNone(card)
         card_rect = card.rect()
         pref_rect = QRect(
             window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
             window._pref_container.size(),
         )
-        self.assertTrue(card_rect.contains(pref_rect), f'pref_container overflowed controlCard: {pref_rect} vs {card_rect}')
+        self.assertTrue(card_rect.contains(pref_rect), f'pref_container overflowed settingsInspector: {pref_rect} vs {card_rect}')
         vp_rect = window._pref_container.viewport().rect()
         for box in window._pref_container.findChildren(QCheckBox):
             if box.isVisibleTo(window._pref_container):
@@ -287,7 +288,7 @@ class EditorUiRedesignTests(unittest.TestCase):
                 vp_box = QRect(box.mapTo(window._pref_container.viewport(), box.rect().topLeft()), box.size())
                 self.assertTrue(vp_rect.contains(vp_box), f'{box.text()} clipped inside viewport: {vp_box} vs {vp_rect}')
                 card_box = QRect(box.mapTo(card, box.rect().topLeft()), box.size())
-                self.assertTrue(card_rect.contains(card_box), f'{box.text()} overflowed controlCard: {card_box} vs {card_rect}')
+                self.assertTrue(card_rect.contains(card_box), f'{box.text()} overflowed settingsInspector: {card_box} vs {card_rect}')
 
     def test_820x640_text_editor_height_and_direct_quick_size_sync(self):
         window = self._make_window(820, 640)
@@ -331,7 +332,7 @@ class EditorUiRedesignTests(unittest.TestCase):
             editor._fill_menu,
             editor._font_menu,
             editor._favorite_fonts.manage_menu,
-            window._font_picker.manage_menu,
+            window._task_menu,
         ):
             self.assertFalse(any(action.menu() is not None for action in menu.actions()))
 

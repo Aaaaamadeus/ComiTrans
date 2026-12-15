@@ -62,11 +62,10 @@ class ApiConfigPage(QWidget):
         install_tab_motion(self._sections)
         body_layout.addWidget(self._sections)
         outer.addWidget(body, 1)
-
-        root = self._add_section(tr('01  翻译服务'), tr('连接你的翻译服务'), tr('配置接口、翻译方式和输出水印，保存后将在下一次任务生效。'))
-        ocr_root = self._add_section(tr('02  文字识别'), tr('选择语言与识别方式'), tr('本地识别和自定义 OCR 均在这里配置。'))
-        runtime_root = self._add_section(tr('03  运行与输出'), tr('安排输出与运行选项'), tr('设置默认保存位置和硬件加速。'))
-        advanced_root = self._add_section(tr('04  详细配置'), tr('微调运行与模型细节'), tr('原先需要手动编辑 config.yaml 的选项集中在这里，保存后下一次任务生效。'))
+        root = self._add_section(tr('翻译服务'), tr('连接你的翻译服务'), tr('配置接口、翻译方式和输出水印，保存后将在下一次任务生效。'))
+        ocr_root = self._add_section(tr('文字识别'), tr('选择语言与识别方式'), tr('本地识别和自定义 OCR 均在这里配置。'))
+        runtime_root = self._add_section(tr('运行与输出'), tr('安排输出与运行选项'), tr('设置默认保存位置和硬件加速。'))
+        advanced_root = self._add_section(tr('详细配置'), tr('微调运行与模型细节'), tr('原先需要手动编辑 config.yaml 的选项集中在这里，保存后下一次任务生效。'))
 
         api_card, api_layout = self._make_card('翻译服务')
         api_form = QFormLayout()

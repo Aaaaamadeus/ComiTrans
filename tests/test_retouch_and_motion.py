@@ -42,7 +42,8 @@ class RetouchAndMotionTests(unittest.TestCase):
             self.addCleanup(setting.stop)
         self.addCleanup(set_reduced_motion, False)
         set_reduced_motion(False)
-        QSettings().remove('ui/preferencesVisible')
+        QSettings().remove('ui/inspectorVisible')
+        QSettings().remove('ui/logDrawerVisible')
         QSettings().remove('ui/lastBatchOutputs')
 
     def window(self):
@@ -147,27 +148,22 @@ class RetouchAndMotionTests(unittest.TestCase):
         restored._cuda_toggle.click()
         self.assertTrue(config.load_ai_config()['use_gpu'])
 
-    def test_preferences_height_animates_without_an_opacity_effect(self):
+    def test_inspector_toggles_cleanly_without_an_opacity_effect(self):
         window = self.window()
         window.resize(1440, 900)
         window.show()
         self.app.processEvents()
-        window._pref_toggle.setChecked(True)
-        self.assertTrue(window._pref_animating)
-        self.assertTrue(window._pref_container.isVisible())
-        self.assertIsNone(window._pref_container.graphicsEffect())
-        QTest.qWait(320)
-        self.assertFalse(window._pref_animating)
-        target = window._pref_target_height()
-        self.assertEqual(window._pref_container.minimumHeight(), target)
-        self.assertEqual(window._pref_container.maximumHeight(), target)
+        self.assertTrue(window._settings_panel.isVisible())
         window._pref_toggle.setChecked(False)
-        QTest.qWait(260)
-        self.assertFalse(window._pref_animating)
-        self.assertFalse(window._pref_container.isVisible())
-        self.assertEqual(window._pref_container.maximumHeight(), 0)
+        self.app.processEvents()
+        self.assertFalse(window._settings_panel.isVisible())
+        self.assertIsNone(window._pref_container.graphicsEffect())
+        window._pref_toggle.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(window._settings_panel.isVisible())
+        self.assertTrue(window._pref_container.isVisible())
 
-    def test_pointer_clicks_and_interrupted_preferences_animation_have_no_qt_callback_errors(self):
+    def test_pointer_clicks_and_inspector_toggle_have_no_qt_callback_errors(self):
         errors = []
         window = self.window()
         window.setAttribute(Qt.WA_DontShowOnScreen)
@@ -180,47 +176,41 @@ class RetouchAndMotionTests(unittest.TestCase):
                         with self.subTest(theme=theme, size=size):
                             window.resize(*size)
                             window._pref_toggle.setChecked(False)
-                            QTest.qWait(260)
-                            # Click through the motion event filter, including reversal mid-animation.
+                            self.app.processEvents()
                             for _ in range(4):
                                 QTest.mouseClick(window._pref_toggle, Qt.LeftButton)
-                                QTest.qWait(20)
-                            QTest.qWait(280)
-                            self.assertFalse(window._pref_container.isVisible())
+                                self.app.processEvents()
+                            self.assertFalse(window._settings_panel.isVisible())
                             QTest.mouseClick(window._pref_toggle, Qt.LeftButton)
-                            QTest.qWait(300)
-                            self.assertTrue(window._pref_container.isVisible())
+                            self.app.processEvents()
+                            self.assertTrue(window._settings_panel.isVisible())
                             self.assertFalse(window.grab().isNull())
                             QTest.mouseClick(window._pref_toggle, Qt.LeftButton)
-                            QTest.qWait(260)
-                            self.assertFalse(window._pref_container.isVisible())
-                            self.assertFalse(window._pref_animating)
+                            self.app.processEvents()
+                            self.assertFalse(window._settings_panel.isVisible())
                             self.assertEqual(errors, [])
         finally:
             apply_theme(self.app, 'light')
 
-    def test_reduced_motion_and_restored_open_state_apply_without_animation(self):
+    def test_reduced_motion_and_restored_inspector_state_persist(self):
         window = self.window()
         set_reduced_motion(True)
         window.resize(1440, 900)
         window.show()
         self.app.processEvents()
+        window._pref_toggle.setChecked(False)
+        self.assertFalse(window._settings_panel.isVisible())
         window._pref_toggle.setChecked(True)
-        self.assertFalse(window._pref_animating)
-        self.assertEqual(window._pref_container.maximumHeight(), window._pref_target_height())
+        self.assertTrue(window._settings_panel.isVisible())
         set_reduced_motion(False)
 
-        QSettings().setValue('ui/preferencesVisible', True)
+        QSettings().setValue('ui/inspectorVisible', True)
         restored = self.window()
         restored.resize(1440, 900)
         restored.show()
         self.app.processEvents()
         self.assertTrue(restored._pref_toggle.isChecked())
-        self.assertTrue(restored._pref_container.isVisible())
-        self.assertFalse(restored._pref_animating)
-        self.assertIsNone(restored._pref_animation)
-        self.assertEqual(restored._pref_container.maximumHeight(),
-                         restored._pref_target_height())
+        self.assertTrue(restored._settings_panel.isVisible())
 
 
 if __name__ == '__main__':

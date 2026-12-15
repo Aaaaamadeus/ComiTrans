@@ -8,10 +8,10 @@ from datetime import datetime
 from pathlib import Path
 import shutil
 import unicodedata
-from PySide6.QtCore import QTimer, Qt, QSettings
-from PySide6.QtGui import QTextCursor, QTextBlockFormat, QTextOption, QTextBlockUserData, QFontMetricsF, QTextCharFormat
+from PySide6.QtCore import QTimer, Qt, QSettings, Signal
+from PySide6.QtGui import QColor, QFont, QTextCursor, QTextBlockFormat, QTextOption, QTextBlockUserData, QFontMetricsF, QTextCharFormat
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QPlainTextEdit, QComboBox, QLineEdit, QPushButton, QSpinBox, QMenu, QMessageBox, QFileDialog
-from .theme import log_font, ui_font
+from .theme import color, log_font, theme_changed
 from .manga_components import PanelHeading
 
 
@@ -32,6 +32,7 @@ class LogPanel(QFrame):
     LIMIT = 5000
     FRAME_MS = 16
     CHARS_PER_FRAME = 4
+    collapse_requested = Signal()
 
     def __init__(self, log_path, parent=None):
         super().__init__(parent)
@@ -46,11 +47,11 @@ class LogPanel(QFrame):
         self._updating = False
         self._sequence = 0
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(6)
         bar = QHBoxLayout()
-        self.heading = PanelHeading('03', tr('详细日志'))
-        self.heading.setFixedWidth(240)
+        self.heading = PanelHeading('', tr('详细日志'))
+        self.heading.setFixedWidth(140)
         bar.addWidget(self.heading)
         self.level = QComboBox()
         self.level.addItems([tr('全部级别'), 'INFO', 'WARN', 'ERROR'])
@@ -62,9 +63,11 @@ class LogPanel(QFrame):
         self.search.setAccessibleName(tr('搜索日志'))
         self.follow = QPushButton(tr('暂停跟随'))
         self.follow.setProperty('compact', True)
+        self.follow.setProperty('role', 'quiet')
         self.follow.clicked.connect(self.toggle_follow)
         more = QPushButton(tr('更多'))
         more.setProperty('compact', True)
+        more.setProperty('role', 'quiet')
         menu = QMenu(more)
         menu.addAction(tr('复制选中 / 当前筛选日志'), self.copy_logs)
         menu.addAction(tr('导出当前筛选日志（最多 5,000 条）'), self.export_view)
@@ -74,8 +77,8 @@ class LogPanel(QFrame):
         self.font_size.setRange(12, 20)
         self.font_size.setSuffix(' px')
         self.font_size.setFixedWidth(86)
-        self.font_size.setValue(int(QSettings().value('ui/logFontSize', 18)))
-        self.font_size.setToolTip(tr('日志字号 · 正文使用 Aa今日花晴 春懒猫困'))
+        self.font_size.setValue(int(QSettings().value('ui/logMonoFontSize', 13)))
+        self.font_size.setToolTip(tr('日志字号'))
         self.font_size.setAccessibleName(tr('日志字号'))
         level_menu = menu.addMenu(tr('日志级别'))
         for index, name in enumerate((tr('全部级别'), 'INFO', 'WARN', 'ERROR')):
@@ -83,7 +86,12 @@ class LogPanel(QFrame):
         font_menu = menu.addMenu(tr('日志字号'))
         for size in range(12, 21):
             font_menu.addAction(f'{size} px', lambda checked=False, value=size: self.font_size.setValue(value))
-        for widget in (self.level, self.search, self.follow, more, self.font_size):
+        self.collapse_btn = QPushButton(tr('收起'))
+        self.collapse_btn.setProperty('compact', True)
+        self.collapse_btn.setProperty('role', 'quiet')
+        self.collapse_btn.setToolTip(tr('收起日志抽屉'))
+        self.collapse_btn.clicked.connect(self.collapse_requested)
+        for widget in (self.level, self.search, self.follow, more, self.font_size, self.collapse_btn):
             bar.addWidget(widget, 1 if widget is self.search else 0)
         layout.addLayout(bar)
         self.view = QPlainTextEdit()
@@ -110,20 +118,43 @@ class LogPanel(QFrame):
         self.filter_timer.setSingleShot(True)
         self.filter_timer.setInterval(180)
         self.filter_timer.timeout.connect(self._refilter)
+        theme_changed.changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _mode):
+        if not self.records:
+            return
+        keep_follow = self.following
+        bar = self.view.verticalScrollBar()
+        pos = bar.value()
+        self.flush_all()
+        self.view.clear()
+        self._insert([r for r in self.records if self._matches(r)])
+        self.following = keep_follow
+        if keep_follow:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(pos)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.heading.setFixedWidth(160 if self.width() < 920 else 240)
+        self.heading.setFixedWidth(104 if self.width() < 920 else 140)
         self.font_size.setVisible(self.width() >= 920)
         self.level.setVisible(self.width() >= 750)
         self.search.setPlaceholderText(tr('搜索日志') if self.width() >= 750 else tr('搜索'))
 
     def _set_font(self, size):
-        self._metadata_font = ui_font(size, mono=True)
-        self.view.setFont(log_font(size))
-        QSettings().setValue('ui/logFontSize', size)
+        font = log_font(size)
+        self._metadata_font = font
+        self.view.setFont(font)
+        QSettings().setValue('ui/logMonoFontSize', size)
         if self.records:
-            self._refilter()
+            keep_follow = self.following
+            self.flush_all()
+            self.view.clear()
+            self._insert([r for r in self.records if self._matches(r)])
+            self.following = keep_follow
+            if keep_follow:
+                self.view.verticalScrollBar().setValue(self.view.verticalScrollBar().maximum())
 
     @staticmethod
     def level_for(message):
@@ -228,10 +259,23 @@ class LogPanel(QFrame):
         fmt.setTextIndent(-tabs[-1].position)
         fmt.setTabPositions(tabs)
         fmt.setBottomMargin(4)
-        mono_format = QTextCharFormat()
-        mono_format.setFont(self._metadata_font)
+        ts_format = QTextCharFormat()
+        ts_format.setFont(self._metadata_font)
+        ts_format.setForeground(QColor(color('secondary')))
+        level_formats = {}
+        for level_name, token, weight in (
+            ('INFO', 'logInfo', QFont.Normal),
+            ('WARN', 'logWarn', QFont.Bold),
+            ('ERROR', 'logError', QFont.Bold),
+        ):
+            lf = QTextCharFormat()
+            lf.setFont(self._metadata_font)
+            lf.setFontWeight(weight)
+            lf.setForeground(QColor(color(token)))
+            level_formats[level_name] = lf
         message_format = QTextCharFormat()
         message_format.setFont(self.view.font())
+        message_format.setForeground(QColor(color('ink')))
         cursor.beginEditBlock()
         for record, text, starts_record in chunks:
             if starts_record:
@@ -239,7 +283,8 @@ class LogPanel(QFrame):
                     cursor.insertBlock(fmt)
                 else:
                     cursor.setBlockFormat(fmt)
-                cursor.insertText(f'{record[0]}\t{record[1]}\t', mono_format)
+                cursor.insertText(f'{record[0]}\t', ts_format)
+                cursor.insertText(f'{record[1]}\t', level_formats.get(record[1], ts_format))
                 cursor.block().setUserData(_RecordData(record[3]))
             cursor.insertText(text, message_format)
         cursor.endEditBlock()

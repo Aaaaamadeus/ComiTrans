@@ -711,11 +711,6 @@ class PageCanvas(QLabel):
             painter.setOpacity(opacity / 100)
             painter.drawPixmap(page, original, QRectF(original.rect()))
             painter.setOpacity(1)
-        margin = QRegion(bounds).subtracted(QRegion(page.adjusted(-12, -12, 12, 12).toAlignedRect()))
-        painter.setClipRegion(margin)
-        draw_corner_tones(painter, QRectF(bounds),
-                          compact=self.window().width() < COMPACT_BREAKPOINT)
-        painter.setClipping(False)
         shadow = QColor(color('black'))
         for spread, alpha in ((3, 18), (6, 10), (10, 5)):
             shadow.setAlpha(alpha)
@@ -896,7 +891,8 @@ class ImagePreview(QWidget):
 
     MIN_ZOOM, MAX_ZOOM = 0.05, 8.0
 
-    def __init__(self, parent=None, *, import_action=False, illustration='studio-import-v1.png'):
+    def __init__(self, parent=None, *, import_action=False, illustration='studio-import-v1.png',
+                 import_role='secondary'):
         super().__init__(parent)
         self._original = QPixmap()
         self._zoom = None
@@ -929,20 +925,20 @@ class ImagePreview(QWidget):
         content.addWidget(self._art, 0, Qt.AlignVCenter)
         message_layout = QVBoxLayout()
         message_layout.setSpacing(12)
-        self._empty_title = QLabel(tr('从一页漫画开始') if import_action else tr('等待预览'))
+        self._empty_title = QLabel(tr('拖入漫画或文件夹') if import_action else tr('等待翻译结果'))
         self._empty_title.setObjectName('emptyPreviewTitle')
         self._empty_title.setFont(display_font(28))
         self._empty_title.setWordWrap(True)
         self._empty_title.setAlignment(Qt.AlignCenter)
         message_layout.addWidget(self._empty_title)
-        self._hint = QLabel(tr('导入原稿，让故事跨越语言。\n支持图片、PDF 与整个文件夹。') if import_action else tr('选择页面后在这里检查图像'))
+        self._hint = QLabel(tr('选择文件或直接拖入窗口即可开始') if import_action else tr('选择页面后在这里检查图像'))
         self._hint.setProperty('muted', True)
         self._hint.setAlignment(Qt.AlignCenter)
         self._hint.setWordWrap(True)
         self._hint.setMaximumWidth(340)
         message_layout.addWidget(self._hint)
-        self.import_button = QPushButton(tr('选择漫画  →'))
-        self.import_button.setProperty('role', 'primary')
+        self.import_button = QPushButton(tr('选择漫画'))
+        self.import_button.setProperty('role', import_role)
         self.import_button.setVisible(import_action)
         self.import_button.clicked.connect(self.import_requested)
         message_layout.addWidget(self.import_button, 0, Qt.AlignHCenter)

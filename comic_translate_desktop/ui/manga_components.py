@@ -37,22 +37,14 @@ class PanelHeading(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         top = 2 if self.sidebar else 0
-        self._number.setGeometry(0, top + 3, 24, 26)
-        self._title.setGeometry(32 if self._number.text() else 0, top,
-                                self._title.sizeHint().width() + 5, 30)
+        has_num = bool(self._number.text())
+        self._number.setGeometry(0, top + 3, 24 if has_num else 0, 26)
+        self._title.setGeometry(32 if has_num else 0, top,
+                                max(0, self.width() - (32 if has_num else 0)), 30)
 
     def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        end = min(w, self._title.x() + self._title.width() + 10)
-        tone_width = min(72 if self.sidebar else 120, max(0, w - end - 12))
-        if tone_width > 24:
-            p.setOpacity(.28)
-            draw_tone(p, QRectF(w - tone_width, 0, tone_width, h - 2),
-                      compact=self.window().width() < COMPACT_BREAKPOINT,
-                      profile='section', direction='right')
-        p.end()
+        # Headings stay clean and legible without background screentone clutter.
+        return
 
 
 class StageFocus(QWidget):

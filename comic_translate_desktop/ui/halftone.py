@@ -106,8 +106,7 @@ def draw_tone(painter, bounds, *, compact=False, mask='linear', profile='section
     if palette['toneBlend'] == 'multiply':
         # QWidget 中用 Qt 的对应混合模式实现 SVG 的 mix-blend-mode: multiply。
         painter.setCompositionMode(QPainter.CompositionMode_Multiply)
-    else:
-        painter.setOpacity(palette['toneAlpha'])
+    painter.setOpacity(min(0.15, palette['toneAlpha']))
     painter.drawPixmap(bounds, pix, QRectF(0, 0, pix.width(), pix.height()))
     painter.restore()
 
@@ -120,7 +119,6 @@ def draw_corner_tones(painter, bounds, *, compact=False):
     height = max(16, round(min(112, bounds.height() * .28) / 8) * 8)
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing)
-    painter.setOpacity(.3 if theme()['toneBlend'] == 'multiply' else 1.0)
     corners = (
         (QRectF(bounds.left() + 8, bounds.top() + 8, width, height), 'left'),
         (QRectF(bounds.right() - width - 8, bounds.bottom() - height - 8, width, height), 'right'),
