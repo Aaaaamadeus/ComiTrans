@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -23,6 +24,13 @@ from PySide6.QtWidgets import (
 )
 
 from comic_translate_core.languages import SOURCE_LANGUAGES
+from comic_translate_core.model_options import (
+    TEMPERATURE_DEFAULT_CUSTOM,
+    TEMPERATURE_MAX,
+    TEMPERATURE_MIN,
+    THINKING_LEVELS,
+    normalize_thinking_level,
+)
 from comic_translate_core.signature import format_signature_text
 from ..config import mask_api_key
 from ..i18n import UI_LANGUAGES, tr
@@ -79,6 +87,40 @@ class ApiConfigPage(QWidget):
         self._base_input.setPlaceholderText('https://api.openai.com/v1')
         self._model_input = QLineEdit()
         self._model_input.setPlaceholderText('gemini-2.5-flash')
+
+        temp_tooltip = tr(
+            '未勾选时按模型默认处理（不传 temperature）；勾选后可设置 0.00–2.00。\n'
+            '温度越低译文越稳定、越贴近原文；若部分推理模型不支持自定义温度，请求时会自动移除并重试。'
+        )
+        self._temperature_custom = QCheckBox(tr('自定义温度'))
+        self._temperature_custom.setToolTip(temp_tooltip)
+        self._temperature_spin = QDoubleSpinBox()
+        self._temperature_spin.setRange(TEMPERATURE_MIN, TEMPERATURE_MAX)
+        self._temperature_spin.setDecimals(2)
+        self._temperature_spin.setSingleStep(0.1)
+        self._temperature_spin.setValue(TEMPERATURE_DEFAULT_CUSTOM)
+        self._temperature_spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self._temperature_spin.setMinimumWidth(104)
+        self._temperature_spin.setMaximumWidth(140)
+        self._temperature_spin.setAccessibleName(tr('温度'))
+        self._temperature_spin.setToolTip(temp_tooltip)
+        self._temperature_spin.setEnabled(False)
+        self._temperature_custom.toggled.connect(self._temperature_spin.setEnabled)
+        temp_row = QHBoxLayout()
+        temp_row.setSpacing(12)
+        temp_row.addWidget(self._temperature_custom)
+        temp_row.addWidget(self._temperature_spin)
+        temp_row.addStretch(1)
+
+        self._thinking_level = QComboBox()
+        self._thinking_level.setAccessibleName(tr('思考程度'))
+        for code, label in THINKING_LEVELS:
+            self._thinking_level.addItem(tr(label), code)
+        self._thinking_level.setToolTip(tr(
+            '控制翻译模型的推理思考程度：关闭可显著节省 token 与耗时；模型默认不额外传参；'
+            '低/中/高会按接口兼容策略发送思考级别，不支持时自动回退。'
+        ))
+
         self._multimodal_check = QCheckBox(tr('发送整页图片辅助翻译'))
         self._multimodal_check.setToolTip(
             tr('勾选后会把整页图片发给翻译服务，结合画面翻译；默认字体在翻译页选择。字号与排版方向由本地算法决定，AI 字体判别需另行启用。')
@@ -88,17 +130,14 @@ class ApiConfigPage(QWidget):
         self._font_probe_check.setToolTip(
             tr('真实漫画页实测：同一页多次运行可能给出不同判定，且每块需数千 reasoning token。\n不勾选时多模态只做翻译，字体完全交给本地算法（更稳定）。详见 docs/FONT_STYLE_STRATEGY.md §4.14。\n仅在‘自动匹配漫画风格’时运行；翻译页指定的字体优先。')
         )
-        self._no_thinking_check = QCheckBox(tr('关闭思考模式（省 token，默认开启）'))
-        self._no_thinking_check.setToolTip(
-            tr('实测同一页翻译：输出 token 214 → 51，耗时 1.8s → 0.7s，译文质量相当。\n若你的服务不支持该参数，会自动去掉并重试。详见 docs/FONT_STYLE_STRATEGY.md §4.15。')
-        )
 
         api_form.addRow('API Key', key_row)
         api_form.addRow('API Base URL', self._base_input)
         api_form.addRow(tr('翻译模型'), self._model_input)
+        api_form.addRow(tr('温度'), temp_row)
+        api_form.addRow(tr('思考程度'), self._thinking_level)
         api_form.addRow(tr('多模态'), self._multimodal_check)
         api_form.addRow(tr('字体判别'), self._font_probe_check)
-        api_form.addRow(tr('思考模式'), self._no_thinking_check)
         api_layout.addLayout(api_form)
         root.addWidget(api_card)
 
@@ -331,6 +370,8 @@ class ApiConfigPage(QWidget):
                 check.toggled.connect(self._mark_unsaved)
         for spin in self.findChildren(QSpinBox):
             spin.valueChanged.connect(self._mark_unsaved)
+        for spin in self.findChildren(QDoubleSpinBox):
+            spin.valueChanged.connect(self._mark_unsaved)
 
     def _add_section(self, tab_title, title, description):
         scroll = QScrollArea()
@@ -452,9 +493,18 @@ class ApiConfigPage(QWidget):
             self._key_input.setPlaceholderText(tr('当前密钥: {_0}', _0=mask_api_key(config['api_key'])))
         self._base_input.setText(config.get('api_base_url', ''))
         self._model_input.setText(config.get('translation_model', ''))
+        temperature = config.get('temperature')
+        custom_temp = temperature is not None
+        self._temperature_custom.setChecked(custom_temp)
+        self._temperature_spin.setEnabled(custom_temp)
+        self._temperature_spin.setValue(float(temperature) if custom_temp else TEMPERATURE_DEFAULT_CUSTOM)
+        thinking_level = normalize_thinking_level(
+            config.get('thinking_level'),
+            disable_thinking=config.get('disable_thinking', True),
+        )
+        self._thinking_level.setCurrentIndex(max(0, self._thinking_level.findData(thinking_level)))
         self._multimodal_check.setChecked(bool(config.get('multimodal', False)))
         self._font_probe_check.setChecked(bool(config.get('multimodal_font_probe', False)))
-        self._no_thinking_check.setChecked(bool(config.get('disable_thinking', True)))
         self._gpu_check.setChecked(bool(config.get('use_gpu', True)))
         self._source_language.setCurrentIndex(max(0, self._source_language.findData(config.get('source_language', 'ja'))))
         self._refresh_ocr_choices()
@@ -512,14 +562,17 @@ class ApiConfigPage(QWidget):
         self._signature_preview.setText(text)
 
     def values(self) -> dict:
+        thinking_level = self._thinking_level.currentData() or "off"
         data = {
             'ui_language': self._ui_language.currentData(),
             'ui_language_selected': True,
             'api_base_url': self._base_input.text().strip(),
             'translation_model': self._model_input.text().strip(),
+            'temperature': round(self._temperature_spin.value(), 2) if self._temperature_custom.isChecked() else None,
+            'thinking_level': thinking_level,
+            'disable_thinking': thinking_level == 'off',
             'multimodal': self._multimodal_check.isChecked(),
             'multimodal_font_probe': self._font_probe_check.isChecked(),
-            'disable_thinking': self._no_thinking_check.isChecked(),
             'watermark_enabled': self._watermark_check.isChecked(),
             'signature_enabled': self._signature_check.isChecked(),
             'signature_translator': self._signature_translator_input.text().strip(),

@@ -251,6 +251,8 @@ class BatchWorker(QThread):
                 multimodal_font_probe=(self._config.get("multimodal_font_probe", False)
                                        and not self._config.get('translation_font_active', False)),
                 disable_thinking=self._config.get("disable_thinking", True),
+                thinking_level=self._config.get("thinking_level"),
+                temperature=self._config.get("temperature"),
                 font_probe_samples=self._config.get("font_probe_samples", 3),
                 watermark_enabled=bool(self._config.get("watermark_enabled", True)),
                 signature_enabled=bool(self._config.get("signature_enabled", False)),
