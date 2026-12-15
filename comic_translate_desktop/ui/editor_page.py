@@ -130,6 +130,7 @@ class EditorPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._snowfall_paused_provider = None
+        self._context_from_canvas = False
         self.config = load_ai_config()
         self.items = []
         self.cleaned_path = self.output_path = None
@@ -1591,10 +1592,12 @@ class EditorPage(QWidget):
     def _show_canvas_bubble_context_menu(self, index, global_pos):
         if not 0 <= index < len(self.items):
             return
-        menu = self.build_canvas_context_menu(bubble_index=index)
-        if menu is not None:
-            menu.exec(global_pos)
-            menu.deleteLater()
+        self._focus_context_bubble(index)
+        self._context_from_canvas = True
+        try:
+            self._show_bubble_context_menu(global_pos)
+        finally:
+            self._context_from_canvas = False
 
     def _focus_context_bubble(self, index):
         # Right-clicking an existing member keeps the batch selection and never paints.
@@ -1609,7 +1612,10 @@ class EditorPage(QWidget):
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         self._populate_bubble_menu(menu)
+        if getattr(self, '_context_from_canvas', False):
+            self._append_snowfall_menu_action(menu)
         menu.exec(global_pos)
+        menu.deleteLater()
 
     def _populate_bubble_menu(self, menu):
         menu.clear()

@@ -1406,6 +1406,13 @@ class ImagePreview(QWidget):
         self._hint.setVisible(self.height() >= 170)
         self._update_scaled()
 
+    @staticmethod
+    def _map_point_between(src: QWidget, dst: QWidget, pt):
+        win = dst.window()
+        if win is not None and src.window() is win:
+            return dst.mapFrom(win, src.mapTo(win, pt))
+        return dst.mapFromGlobal(src.mapToGlobal(pt))
+
     def page_rect_in(self, target_widget: QWidget) -> QRect | None:
         """Return the visible displayed manga page rect in target_widget coords, or None when empty."""
         if (not isValid(self) or not self.isVisible() or self._original.isNull()
@@ -1431,7 +1438,7 @@ class ImagePreview(QWidget):
                     combined = clipped if combined.isEmpty() else combined.united(clipped)
             if combined.isEmpty():
                 return None
-            return QRect(viewport.mapTo(target_widget, combined.topLeft()), combined.size())
+            return QRect(self._map_point_between(viewport, target_widget, combined.topLeft()), combined.size())
         viewport = self._scroll.viewport()
         if not viewport.isVisible():
             return None
@@ -1443,7 +1450,7 @@ class ImagePreview(QWidget):
         clipped = QRect(tl_vp, aligned.size()).intersected(viewport.rect())
         if clipped.isEmpty():
             return None
-        return QRect(viewport.mapTo(target_widget, clipped.topLeft()), clipped.size())
+        return QRect(self._map_point_between(viewport, target_widget, clipped.topLeft()), clipped.size())
 
     def _update_scaled(self):
         if self._original.isNull():

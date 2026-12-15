@@ -41,6 +41,8 @@ class DiagnosisWorker(QThread):
 class ErrorLogPage(QWidget):
     def __init__(self, diagnostics, parent=None):
         super().__init__(parent)
+        # Plan §4.3: Diagnosis page follows the palette only, with zero festive decorations or snow.
+        self.setProperty('no_festive_decor', True)
         self._diagnostics = diagnostics
         self._ai = AiDiagnosis(diagnostics)
         self._worker = None

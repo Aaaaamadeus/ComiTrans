@@ -12,17 +12,19 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PIL import Image
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QPointF, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFrame, QGroupBox
 
 from comic_translate_desktop import config
 from comic_translate_desktop.i18n import set_ui_language, tr
 from comic_translate_desktop.ui.festive import set_festive_freeze
 from comic_translate_desktop.ui.main_window import MainWindow
+from comic_translate_desktop.ui.manga_components import PanelHeading
+from comic_translate_desktop.ui.motion import _RippleOverlay
 from comic_translate_desktop.ui.preview import studio_illustration, studio_illustration_path
 from comic_translate_desktop.ui.seasonal import CHRISTMAS_SKIN
-from comic_translate_desktop.ui.theme import SKINS, active_skin, apply_theme, theme
+from comic_translate_desktop.ui.theme import SKINS, active_skin, apply_theme, decor_suppressed, theme
 from tests.qt_utils import destroy_widget
 
 
@@ -295,6 +297,87 @@ class ChristmasIntegrationTests(unittest.TestCase):
 
         self.assertEqual(size_off, size_on)
         self.assertEqual(bytes_off, bytes_on)
+
+    def test_snowfall_exclusion_zones_hold_when_window_is_offset_on_desktop(self):
+        set_festive_freeze(True, seed=20261225)
+        window = self._make_window(ui_theme='dark', seasonal_skin='on', snowfall=True)
+        # Simulate real desktop window not anchored at (0, 0).
+        window.move(240, 120)
+        QApplication.processEvents()
+
+        # 1. Auto page log panel excluded at non-zero window pos.
+        window.tabs.setCurrentWidget(window.translate_tab)
+        window._log_toggle.setChecked(True)
+        QApplication.processEvents()
+        win = window.window()
+        log_pt = window._snowfall.mapFrom(win, window._log_panel.mapTo(win, window._log_panel.rect().center()))
+        self.assertTrue(window._snowfall.is_point_excluded(log_pt))
+
+        # 2. Settings form cards excluded across tabs at non-zero window pos.
+        window.tabs.setCurrentWidget(window.api_config_page)
+        window.api_config_page._sections.setCurrentIndex(2)
+        QApplication.processEvents()
+        visible_cards = [
+            c for c in window.api_config_page.findChildren(QFrame, 'settingsCard') if c.isVisible()
+        ]
+        self.assertTrue(visible_cards)
+        for card in visible_cards:
+            card_pt = window._snowfall.mapFrom(win, card.mapTo(win, card.rect().center()))
+            self.assertTrue(window._snowfall.is_point_excluded(card_pt))
+
+        # 3. Diagnosis page excluded & festive decorations suppressed (§4.3).
+        window.tabs.setCurrentWidget(window.error_log_page)
+        QApplication.processEvents()
+        diag_pt = window._snowfall.mapFrom(win, window.error_log_page.mapTo(win, window.error_log_page.rect().center()))
+        self.assertTrue(window._snowfall.is_point_excluded(diag_pt))
+        for heading in window.error_log_page.findChildren(PanelHeading):
+            self.assertTrue(decor_suppressed(heading))
+        self.assertTrue(decor_suppressed(window.error_log_page._sections.tabBar()))
+        self.assertTrue(decor_suppressed(window.error_log_page._copy_prompt_btn))
+        diag_ov = _RippleOverlay(window.error_log_page._copy_prompt_btn)
+        self.assertFalse(diag_ov._shows_ribbon_fold())
+        diag_ov.deleteLater()
+        self.assertFalse(decor_suppressed(window._start_btn))
+
+        # 4. Editor canvas page rect & right inspector excluded at non-zero window pos.
+        page_path = self._create_editor_fixture(self.root / 'ed_offset')
+        window.tabs.setCurrentWidget(window.editor_page)
+        self.assertTrue(window.editor_page.load_page(page_path))
+        QApplication.processEvents()
+        page_rect = window.editor_page.preview.page_rect_in(window._snowfall)
+        self.assertIsNotNone(page_rect)
+        self.assertTrue(window._snowfall.rect().contains(page_rect.center()))
+        self.assertTrue(window._snowfall.is_point_excluded(page_rect.center()))
+        insp_pt = window._snowfall.mapFrom(
+            win, window.editor_page._properties_panel.mapTo(win, window.editor_page._properties_panel.rect().center())
+        )
+        self.assertTrue(window._snowfall.is_point_excluded(insp_pt))
+
+    def test_celebration_confetti_visibly_bursts_outside_speech_bubble(self):
+        set_festive_freeze(True, seed=20261225)
+        window = self._make_window(ui_theme='dark', seasonal_skin='on')
+        self.assertTrue(window._celebration.trigger(window._celebration_anchor_rect()))
+        bubble = window._celebration.bubble_rect()
+        t_sec = window._celebration._elapsed_ms / 1000.0
+        progress = window._celebration._elapsed_ms / float(window._celebration.CONFETTI_DURATION_MS)
+        drag = 1.0 - 0.28 * progress
+        outside = 0
+        for dot in window._celebration.particles:
+            px = window._celebration._origin.x() + dot.ox + dot.vx * t_sec * drag
+            py = window._celebration._origin.y() + dot.oy + dot.vy * t_sec * drag + 0.5 * 380.0 * (t_sec ** 2)
+            if not bubble.contains(QPointF(px, py)):
+                outside += 1
+        self.assertGreaterEqual(outside, 30)
+
+    def test_close_disconnects_theme_changed_slot(self):
+        window = self._make_window(ui_theme='light', seasonal_skin='off')
+        calls = []
+        with patch.object(window, '_sync_festive_shell', side_effect=lambda: calls.append(1)):
+            window.close()
+            QApplication.processEvents()
+            calls.clear()
+            apply_theme(self.app, 'dark', skin=CHRISTMAS_SKIN)
+            self.assertEqual(calls, [])
 
     def test_no_hardcoded_christmas_hex_colors_outside_theme_module(self):
         ui_dir = Path(__file__).resolve().parents[1] / 'comic_translate_desktop' / 'ui'

@@ -140,6 +140,16 @@ def festive_bulb_colors(palette=None) -> list[str]:
     ]
 
 
+def decor_suppressed(widget) -> bool:
+    """Return True when widget or any ancestor opts out of festive decorations (e.g. Diagnosis page)."""
+    cur = widget
+    while cur is not None and isValid(cur):
+        if bool(cur.property('no_festive_decor')):
+            return True
+        cur = cur.parentWidget()
+    return False
+
+
 def _ui_families(available):
     # A bundled display-only Heavy face must not become the body-text fallback.
     return [name for name in UI_FAMILIES if name in available and

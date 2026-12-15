@@ -9,7 +9,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 from . import halftone as _halftone
-from .theme import skin_icon_path, theme, theme_name, ui_font
+from .theme import decor_suppressed, skin_icon_path, theme, theme_name, ui_font
 from .halftone import COMPACT_BREAKPOINT, draw_tone
 from .motion import reduced_motion
 
@@ -259,7 +259,7 @@ class PanelHeading(QWidget):
         w, h = self.width(), self.height()
         pal = theme()
         compact = self.window().width() < COMPACT_BREAKPOINT
-        if pal.get('decor') == 'christmas':
+        if pal.get('decor') == 'christmas' and not decor_suppressed(self):
             holly_size = 18.0
             holly_x = float(self._title.x() + self._title.width() + 4)
             holly_y = (h - holly_size) / 2.0

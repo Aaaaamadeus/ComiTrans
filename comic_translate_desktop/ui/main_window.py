@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QGridLayout,
     QLabel,
@@ -216,6 +217,7 @@ class MainWindow(QMainWindow):
         self._seasonal_controller.notice_requested.connect(self._on_seasonal_notice_requested)
         self._seasonal_notice.switch_back_requested.connect(self._on_seasonal_switch_back)
         theme_changed.changed.connect(self._on_festive_theme_changed)
+        self._festive_theme_connected = True
         self._seasonal_controller.start()
         self._sync_festive_shell()
         self._append_log(tr('本地客户端已就绪。'))
@@ -1521,6 +1523,12 @@ class MainWindow(QMainWindow):
         self._snowfall.register_exclusion_widget(self._log_panel)
         self._snowfall.register_exclusion_widget(self.error_log_page)
         self._snowfall.register_exclusion_widget(self.editor_page._properties_panel)
+        # Plan §4.4: zero snow over Settings form cards across all settings tabs.
+        for card in self.api_config_page.findChildren(QFrame, 'settingsCard'):
+            self._snowfall.register_exclusion_widget(card)
+        for box in self.api_config_page.findChildren(QGroupBox):
+            if box.property('card'):
+                self._snowfall.register_exclusion_widget(box)
         self._snowfall.register_exclusion_rect_provider(
             'original_preview_page',
             lambda: self.original_view.page_rect_in(self._snowfall),
@@ -2198,6 +2206,12 @@ class MainWindow(QMainWindow):
             self._celebration.dismiss()
         if hasattr(self, '_snowfall'):
             self._snowfall.set_enabled(False)
+        if getattr(self, '_festive_theme_connected', False):
+            self._festive_theme_connected = False
+            try:
+                theme_changed.changed.disconnect(self._on_festive_theme_changed)
+            except (RuntimeError, TypeError):
+                pass
         self.editor_page.shutdown_jobs()
         event.accept()
         if launch:

@@ -527,7 +527,12 @@ class BrandOrnament(_FestiveOverlayBase):
         if parent is None or parent is self._target:
             rect = self._target.rect()
         else:
-            rect = QRect(self._target.mapTo(parent, QPoint(0, 0)), self._target.size())
+            win = parent.window()
+            if win is not None and self._target.window() is win:
+                top_left = parent.mapFrom(win, self._target.mapTo(win, QPoint(0, 0)))
+            else:
+                top_left = parent.mapFromGlobal(self._target.mapToGlobal(QPoint(0, 0)))
+            rect = QRect(top_left, self._target.size())
         if self.geometry() != rect:
             self.setGeometry(rect)
 
@@ -929,11 +934,22 @@ class SnowfallOverlay(_FestiveOverlayBase):
         w_rect = widget.rect()
         if w_rect.isEmpty():
             return None
-        if widget.window() is self.window():
-            top_left = widget.mapTo(self, w_rect.topLeft())
+        win = self.window()
+        if win is not None and widget.window() is win:
+            top_left = self.mapFrom(win, widget.mapTo(win, w_rect.topLeft()))
+            mapped = QRect(top_left, w_rect.size())
+            # Clip against ancestor containers (e.g. QScrollArea viewports) so scrolled-off
+            # cards/inputs never project exclusion zones onto unrelated regions.
+            ancestor = widget.parentWidget()
+            while ancestor is not None and ancestor is not win and isValid(ancestor):
+                anc_tl = self.mapFrom(win, ancestor.mapTo(win, QPoint(0, 0)))
+                mapped = mapped.intersected(QRect(anc_tl, ancestor.size()))
+                if mapped.isEmpty():
+                    return None
+                ancestor = ancestor.parentWidget()
         else:
             top_left = self.mapFromGlobal(widget.mapToGlobal(w_rect.topLeft()))
-        mapped = QRect(top_left, w_rect.size())
+            mapped = QRect(top_left, w_rect.size())
         clipped = mapped.intersected(self.rect())
         return clipped if not clipped.isEmpty() else None
 
@@ -1100,6 +1116,8 @@ class _ConfettiDot:
     rotation: float
     spin: float
     is_snowflake: bool
+    ox: float = 0.0
+    oy: float = 0.0
 
 
 class CelebrationOverlay(_FestiveOverlayBase):
@@ -1244,7 +1262,7 @@ class CelebrationOverlay(_FestiveOverlayBase):
             self._anchor_rect = QRect(anchor_rect)
 
         bubble = self._compute_bubble_rect()
-        self._origin = QPointF(bubble.center().x(), bubble.top() + bubble.height() * 0.4)
+        self._origin = bubble.center()
 
         self._frame_timer.stop()
         self._hold_timer.stop()
@@ -1254,18 +1272,36 @@ class CelebrationOverlay(_FestiveOverlayBase):
 
         if not self._reduced_snapshot:
             rng = random.Random(festive_seed() + 77) if is_festive_frozen() else random.Random()
+            half_w = bubble.width() * 0.5
+            half_h = bubble.height() * 0.5
             for idx in range(self.CONFETTI_COUNT):
                 is_flake = idx >= 28  # 28 halftone confetti dots + 8 snowflakes = 36
-                angle = rng.uniform(-math.pi * 0.92, -math.pi * 0.08)
-                speed = rng.uniform(115.0, 265.0)
+                if idx < 22:
+                    # Top perimeter fan bursting upward & outward above the speech bubble.
+                    t_span = ((idx + rng.uniform(0.15, 0.85)) / 22.0) * 2.0 - 1.0
+                    ox = t_span * half_w * 0.96
+                    oy = -half_h - rng.uniform(3.0, 9.0)
+                    angle = math.atan2(-1.05, t_span * 1.15) + rng.uniform(-0.28, 0.28)
+                    speed = rng.uniform(195.0, 365.0)
+                    vx = math.cos(angle) * speed
+                    vy = math.sin(angle) * speed
+                else:
+                    # Flanking left/right perimeter bursts clearly framing both sides of the bubble.
+                    side = -1.0 if (idx % 2 == 0) else 1.0
+                    ox = side * (half_w + rng.uniform(4.0, 10.0))
+                    oy = rng.uniform(-half_h * 0.85, half_h * 0.45)
+                    vx = side * rng.uniform(175.0, 340.0)
+                    vy = rng.uniform(-220.0, -30.0)
                 self._particles.append(_ConfettiDot(
-                    vx=math.cos(angle) * speed,
-                    vy=math.sin(angle) * speed,
-                    radius=rng.uniform(2.8, 3.8) if is_flake else rng.uniform(2.2, 4.6),
+                    vx=vx,
+                    vy=vy,
+                    radius=rng.uniform(3.2, 4.4) if is_flake else rng.uniform(2.5, 4.8),
                     color_idx=3 if is_flake else (idx % 3),
                     rotation=rng.uniform(0.0, math.tau),
                     spin=rng.uniform(-4.0, 4.0),
                     is_snowflake=is_flake,
+                    ox=ox,
+                    oy=oy,
                 ))
 
         self.show()
@@ -1368,10 +1404,10 @@ class CelebrationOverlay(_FestiveOverlayBase):
             fade = 1.0 if progress <= 0.55 else max(0.0, 1.0 - (progress - 0.55) / 0.45)
             alpha = int(round(240 * fade))
             if alpha > 2:
-                gravity = 420.0
+                gravity = 380.0
                 for dot in self._particles:
-                    px = self._origin.x() + dot.vx * t_sec * drag
-                    py = self._origin.y() + dot.vy * t_sec * drag + 0.5 * gravity * (t_sec ** 2)
+                    px = self._origin.x() + dot.ox + dot.vx * t_sec * drag
+                    py = self._origin.y() + dot.oy + dot.vy * t_sec * drag + 0.5 * gravity * (t_sec ** 2)
                     col = _with_alpha(confetti_palette[dot.color_idx], alpha)
                     if dot.is_snowflake:
                         _draw_snowflake_vector(p, px, py, dot.radius, col, dot.rotation + dot.spin * t_sec)

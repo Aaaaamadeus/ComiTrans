@@ -137,6 +137,12 @@ def _is_christmas() -> bool:
     return theme().get('decor') == 'christmas'
 
 
+def _decor_allowed(widget: QWidget | None) -> bool:
+    from .theme import decor_suppressed
+
+    return _is_christmas() and not decor_suppressed(widget)
+
+
 def _theme_color(name: str) -> QColor:
     from .theme import color
 
@@ -585,7 +591,7 @@ class _RippleOverlay(QWidget):
         self.update()
 
     def _shows_ribbon_fold(self) -> bool:
-        if not _is_christmas() or not isValid(self._target):
+        if not isValid(self._target) or not _decor_allowed(self._target):
             return False
         return str(self._target.property('role') or '') == 'primary' and self._target.isEnabled()
 
@@ -832,6 +838,7 @@ class _MaterialMotionController(QObject):
                 and widget.isVisible()
                 and widget.isEnabled()
                 and str(widget.property('role') or '') == 'primary'
+                and _decor_allowed(widget)
             ):
                 ov = self._overlay_for_button(widget, create=True)
                 if ov is not None:
@@ -993,7 +1000,7 @@ class _MaterialMotionController(QObject):
                 if ov is not None:
                     ov.setGeometry(watched.rect())
             elif etype in (QEvent.Show, QEvent.EnabledChange):
-                if _is_christmas() and str(watched.property('role') or '') == 'primary' and watched.isEnabled():
+                if _decor_allowed(watched) and str(watched.property('role') or '') == 'primary' and watched.isEnabled():
                     ov = self._overlay_for_button(watched, create=True)
                     if ov is not None:
                         ov.update()
@@ -1295,7 +1302,7 @@ class _SlidingTabIndicator(QWidget):
         if not isValid(self._bar) or self._bar.currentIndex() < 0 or self._cur_w <= 1.0:
             return
         rect = self._bar.tabRect(self._bar.currentIndex())
-        christmas = _is_christmas()
+        christmas = _decor_allowed(self._bar)
         accent_line = _theme_color('accentLine')
         thickness = 3.0 if christmas else 2.0
         p = QPainter(self)
