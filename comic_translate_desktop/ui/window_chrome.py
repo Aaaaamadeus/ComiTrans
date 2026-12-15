@@ -6,7 +6,7 @@ import sys
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QDialog, QMainWindow
 
-from .theme import theme, theme_changed
+from .theme import theme, theme_changed, theme_name
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
@@ -31,7 +31,7 @@ def apply_window_chrome(window):
         hwnd = int(window.winId())
         dwm = ctypes.windll.dwmapi
         palette = theme()
-        dark = 0 if palette['paper'].lower() == '#ffffff' else 1
+        dark = 1 if theme_name() == 'dark' else 0
         values = (
             (DWMWA_USE_IMMERSIVE_DARK_MODE, dark),
             (DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, dark),
