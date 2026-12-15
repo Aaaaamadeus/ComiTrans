@@ -33,6 +33,7 @@ from comic_translate_desktop.ui.theme import (
     active_skin,
     apply_theme,
     build_stylesheet,
+    festive_bulb_colors,
     set_skin,
     skin_icon,
     skin_icon_path,
@@ -72,7 +73,7 @@ class ChristmasSkinThemeTests(unittest.TestCase):
         skin_only_colors = {
             '#C21F32', '#D62F3D', '#9B1626', '#B82533', '#F0525C',
             '#FFFDF9', '#132036', '#F6F1E8', '#0B1528',
-            '#1E6B47', '#4DB37A', '#9A6B12', '#F4C35A', '#C9D6E2',
+            '#1E6B47', '#4DB37A', '#9A6B12', '#F4C35A', '#5B9BC0', '#7EC8E3', '#C9D6E2',
         }
         for mode in ('light', 'dark'):
             with self.subTest(mode=mode):
@@ -83,6 +84,7 @@ class ChristmasSkinThemeTests(unittest.TestCase):
                 for key, expected in BASE_EXTRA[mode].items():
                     self.assertEqual(pal[key], expected)
                 self.assertEqual(pal['decor'], '')
+                self.assertEqual(festive_bulb_colors(), [PALETTES[mode]['ink']] * 4)
                 sheet = build_stylesheet()
                 self.assertNotIn('@', sheet)
                 self.assertEqual(sheet, build_stylesheet(PALETTES[mode]))
@@ -124,6 +126,11 @@ class ChristmasSkinThemeTests(unittest.TestCase):
                 self.assertGreaterEqual(_contrast(pal['accentLine'], pal['paper']), 4.5)
                 self.assertGreaterEqual(_contrast(pal['pine'], pal['paper']), 4.5)
                 self.assertGreaterEqual(_contrast(pal['candle'], pal['paper']), 4.5)
+                self.assertEqual(pal['ice'], '#5B9BC0' if mode == 'light' else '#7EC8E3')
+                self.assertEqual(
+                    festive_bulb_colors(),
+                    [pal['accentLine'], pal['candle'], pal['pine'], pal['ice']],
+                )
 
                 # Stylesheet resolves cleanly; dark Christmas checkboxes use white checkmark.
                 sheet = build_stylesheet()

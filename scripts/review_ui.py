@@ -29,7 +29,7 @@ from comic_translate_desktop.ui.main_window import MainWindow
 from comic_translate_desktop.ui.preview import studio_illustration
 from comic_translate_desktop.font_library import available_fonts, font_reference
 from comic_translate_desktop.ui.theme import (
-    UI_FONT_ALLOWLIST, apply_theme, install_ui_font, ui_font)
+    UI_FONT_ALLOWLIST, active_skin, apply_theme, install_ui_font, normalize_skin, ui_font)
 from comic_translate_desktop.ui.font_library_dialog import FontLibraryDialog
 
 
@@ -40,6 +40,8 @@ def main():
                         help='Isolated working directory for fixtures and preferences')
     parser.add_argument('--theme', choices=('light', 'dark'), default='light',
                         help='Capture the paper (light) or night ink (dark) palette')
+    parser.add_argument('--skin', choices=('', 'christmas'), default='',
+                        help='Optional festive skin overlay (e.g. christmas)')
     parser.add_argument('--language', choices=('zh-CN', 'en', 'ja'), default='zh-CN')
     parser.add_argument('--screen-size', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'),
                         help='Virtual desktop bounds for reproducible headless captures')
@@ -61,13 +63,19 @@ def main():
     QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(scratch / 'settings'))
     QSettings().clear()
     app.setStyle('Fusion')
+    skin = normalize_skin(args.skin)
+    try:
+        from comic_translate_desktop.ui import festive as festive_ui
+        festive_ui.set_festive_freeze(bool(skin), seed=20261225)
+    except ImportError:
+        pass
     install_ui_font(app)
-    apply_theme(app, args.theme)
+    apply_theme(app, args.theme, skin=skin)
     ui_font_family = QFontInfo(ui_font()).family()
     assert ui_font_family in UI_FONT_ALLOWLIST, (
         f'UI font fell back to {ui_font_family!r}; screenshots would not represent the app')
     report = {'source': 'running Qt Widgets', 'model_requests': False, 'api_requests': False,
-              'ui_font': ui_font_family, 'captures': []}
+              'theme': args.theme, 'skin': skin, 'ui_font': ui_font_family, 'captures': []}
 
     def check_action(window, button):
         name = (button.text() if hasattr(button, 'text')
@@ -87,8 +95,14 @@ def main():
          patch.object(config, 'PROJECT_ROOT', scratch), \
          patch.object(config, 'DEFAULT_OUTPUT_DIR', scratch / 'output'), \
          patch.object(MainWindow, '_start_warmup'):
-        config.save_ai_config({'ui_theme': args.theme, 'ui_language': args.language})
+        config.save_ai_config({
+            'ui_theme': args.theme,
+            'ui_language': args.language,
+            'ui_seasonal_skin': 'on' if skin else 'off',
+        })
         window = MainWindow()
+        if active_skin() != skin:
+            apply_theme(app, args.theme, skin=skin)
         screen = (QRect(0, 0, *args.screen_size) if args.screen_size
                   else app.primaryScreen().availableGeometry())
         window.resize(min(1440, int(screen.width() * .94)), min(900, int(screen.height() * .94)))

@@ -36,12 +36,12 @@ PALETTES = {
 BASE_EXTRA = {
     'light': dict(
         accent='#171717', accentInk='#FFFFFF', accentHover='#000000', accentLine='#171717',
-        pine='#171717', candle='#171717', snow='#111111', decor='',
+        pine='#171717', candle='#171717', ice='#171717', snow='#111111', decor='',
         topBarBg='#FFFFFF', primaryBg='#171717', checkIconDir='icons',
     ),
     'dark': dict(
         accent='#EDEDEF', accentInk='#17181B', accentHover='#FFFFFF', accentLine='#EDEDEF',
-        pine='#EDEDEF', candle='#EDEDEF', snow='#FFFFFF', decor='',
+        pine='#EDEDEF', candle='#EDEDEF', ice='#EDEDEF', snow='#FFFFFF', decor='',
         topBarBg='#17181B', primaryBg='#EDEDEF', checkIconDir='icons/dark',
     ),
 }
@@ -53,7 +53,7 @@ SKINS = {
             rule='#E8DFD1', ruleStrong='#9A8A7C', canvas='#EDEDED',
             guide='#2C6E96', scrollHandle='#C4B8AA', focusRing='#2A1F1A',
             accent='#C21F32', accentInk='#FFFFFF', accentHover='#9B1626', accentLine='#C21F32',
-            pine='#1E6B47', candle='#9A6B12', snow='#C9D6E2', decor='christmas',
+            pine='#1E6B47', candle='#9A6B12', ice='#5B9BC0', snow='#C9D6E2', decor='christmas',
             topBarBg='#FFFDF9',
             primaryBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #C92337, stop:1 #B81C2E)',
             checkIconDir='icons',
@@ -64,7 +64,7 @@ SKINS = {
             rule='#25365A', ruleStrong='#7D8AA0', canvas='#0E0F12',
             guide='#2C6E96', scrollHandle='#3A4F73', focusRing='#F5EFE3',
             accent='#D62F3D', accentInk='#FFFFFF', accentHover='#B82533', accentLine='#F0525C',
-            pine='#4DB37A', candle='#F4C35A', snow='#FFFFFF', decor='christmas',
+            pine='#4DB37A', candle='#F4C35A', ice='#7EC8E3', snow='#FFFFFF', decor='christmas',
             topBarBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #15243D, stop:1 #0E192E)',
             primaryBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #DC3543, stop:1 #CC2A37)',
             checkIconDir='icons',
@@ -126,6 +126,18 @@ def theme():
 
 def color(name):
     return theme()[name]
+
+
+def festive_bulb_colors(palette=None) -> list[str]:
+    """Return the 4 festive string-light bulb colors from tokens: red, gold, pine, ice."""
+    p = palette or theme()
+    fallback = p.get('ink', '#171717')
+    return [
+        p.get('accentLine', fallback),
+        p.get('candle', fallback),
+        p.get('pine', fallback),
+        p.get('ice', p.get('snow', fallback)),
+    ]
 
 
 def _ui_families(available):
