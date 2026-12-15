@@ -5,7 +5,7 @@ import sys
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
-from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl, QSignalBlocker
+from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl, QSignalBlocker, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QColor, QFont, QPainter, QPixmap, QIcon, QImageReader, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy, QTabWidget, QCheckBox, QToolButton, QApplication, QLineEdit, QTextEdit, QAbstractSpinBox, QAbstractButton, QAbstractItemView, QStyledItemDelegate, QStyle)
 from ..config import load_ai_config, MAIN_DIR
@@ -28,7 +28,7 @@ from .color_picker import TextColorPicker
 from .color_wheel import choose_wheel_color
 from .strip_preview import StripPreview
 from .thumbnail_loader import ThumbnailLoader
-from .theme import color, set_themed_icon, theme_changed, ui_font
+from .theme import color, set_themed_icon, theme, theme_changed, ui_font
 from .manga_components import PanelHeading
 from .motion import (
     STANDARD,
@@ -124,8 +124,12 @@ class _BlockItemDelegate(QStyledItemDelegate):
 
 
 class EditorPage(QWidget):
+    snowfall_pause_requested = Signal(bool)
+    canvas_interaction = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._snowfall_paused_provider = None
         self.config = load_ai_config()
         self.items = []
         self.cleaned_path = self.output_path = None
@@ -689,6 +693,8 @@ class EditorPage(QWidget):
         self.preview.region_edit_finished.connect(self.apply_changes)
         self.preview.region_clicked.connect(self._select_block)
         self.preview.region_context_menu.connect(self._show_canvas_bubble_context_menu)
+        self.preview.canvas_context_menu.connect(self._show_canvas_context_menu)
+        self.preview.canvas_interaction.connect(self.canvas_interaction.emit)
         self.preview.bubble_created.connect(self._add_bubble_from_canvas)
         self.preview.text_edit_requested.connect(self._edit_canvas_text)
         self.preview.repair_stroke_finished.connect(self._accept_repair_stroke)
@@ -1548,11 +1554,47 @@ class EditorPage(QWidget):
         if 0 <= self._loaded_row < len(self.items):
             self._show_bubble_context_menu(self.block_list.viewport().mapToGlobal(pos))
 
+    def set_snowfall_paused_provider(self, provider):
+        """Query callback returning whether ambient snowfall is paused for this session."""
+        self._snowfall_paused_provider = provider
+
+    def _append_snowfall_menu_action(self, menu):
+        if theme().get('decor') != 'christmas':
+            return None
+        if menu.actions():
+            menu.addSeparator()
+        action = menu.addAction(tr('暂停飘雪'))
+        action.setCheckable(True)
+        paused = bool(self._snowfall_paused_provider()) if callable(self._snowfall_paused_provider) else False
+        action.setChecked(paused)
+        action.toggled.connect(self.snowfall_pause_requested.emit)
+        return action
+
+    def build_canvas_context_menu(self, *, bubble_index: int | None = None):
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        if bubble_index is not None and 0 <= bubble_index < len(self.items):
+            self._focus_context_bubble(bubble_index)
+            self._populate_bubble_menu(menu)
+        self._append_snowfall_menu_action(menu)
+        if not menu.actions():
+            menu.deleteLater()
+            return None
+        return menu
+
+    def _show_canvas_context_menu(self, global_pos):
+        menu = self.build_canvas_context_menu()
+        if menu is not None:
+            menu.exec(global_pos)
+            menu.deleteLater()
+
     def _show_canvas_bubble_context_menu(self, index, global_pos):
         if not 0 <= index < len(self.items):
             return
-        self._focus_context_bubble(index)
-        self._show_bubble_context_menu(global_pos)
+        menu = self.build_canvas_context_menu(bubble_index=index)
+        if menu is not None:
+            menu.exec(global_pos)
+            menu.deleteLater()
 
     def _focus_context_bubble(self, index):
         # Right-clicking an existing member keeps the batch selection and never paints.

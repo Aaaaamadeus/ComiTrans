@@ -4,20 +4,52 @@ from ..i18n import tr
 from pathlib import Path
 from functools import lru_cache
 import time
-from PySide6.QtCore import Qt, QElapsedTimer, QRectF, QPointF, QSize, QTimer, Signal, QEvent
+from PySide6.QtCore import Qt, QElapsedTimer, QRect, QRectF, QPointF, QSize, QTimer, Signal, QEvent
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QImageReader, QRegion, QPolygonF
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QScrollArea, QStackedLayout, QPushButton, QSizePolicy, QProgressBar
+from shiboken6 import isValid
 from ..pdf_utils import render_pdf_preview
 from ..cbz import render_cbz_preview
 from ..config import ICON_PATH
 from .halftone import COMPACT_BREAKPOINT, draw_corner_tones, draw_tone
-from .theme import color, display_font, theme_name, ui_font
+from .theme import (
+    active_skin,
+    color,
+    display_font,
+    normalize_skin,
+    skin_asset_path,
+    theme_changed,
+    theme_name,
+    ui_font,
+)
 from .motion import MonochromeShimmerBar, fade_in, reduced_motion
 
 
-@lru_cache(maxsize=4)
-def studio_illustration(asset_name):
-    return QPixmap(str(ICON_PATH.parent / 'ui' / 'illustrations' / asset_name))
+_SKIN_ILLUSTRATIONS = {
+    'christmas': {
+        'studio-import-v1.png': 'xmas-import-v1.png',
+        'studio-editor-v1.png': 'xmas-editor-v1.png',
+    },
+}
+
+
+@lru_cache(maxsize=12)
+def _load_illustration_pixmap(path_str: str) -> QPixmap:
+    return QPixmap(path_str)
+
+
+def studio_illustration_path(asset_name: str, *, skin: str | None = None) -> Path:
+    skin_key = active_skin() if skin is None else normalize_skin(skin)
+    if skin_key:
+        mapped = _SKIN_ILLUSTRATIONS.get(skin_key, {}).get(asset_name, asset_name)
+        candidate = skin_asset_path('illustrations', mapped, skin=skin_key)
+        if candidate is not None:
+            return candidate
+    return ICON_PATH.parent / 'ui' / 'illustrations' / asset_name
+
+
+def studio_illustration(asset_name: str, *, skin: str | None = None) -> QPixmap:
+    return _load_illustration_pixmap(str(studio_illustration_path(asset_name, skin=skin)))
 
 
 class MangaIllustration(QWidget):
@@ -26,13 +58,32 @@ class MangaIllustration(QWidget):
         super().__init__(parent)
         self.setFixedSize(240, 168)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._pixmap = studio_illustration(asset_name)
+        self._asset_name = asset_name
+        self._using_skin_art = False
+        self._pixmap = QPixmap()
+        self._reload_pixmap()
+        theme_changed.changed.connect(self._on_theme_changed)
+
+    def _reload_pixmap(self):
+        skin_key = active_skin()
+        skin_file = None
+        if skin_key:
+            mapped = _SKIN_ILLUSTRATIONS.get(skin_key, {}).get(self._asset_name, self._asset_name)
+            skin_file = skin_asset_path('illustrations', mapped, skin=skin_key)
+        self._using_skin_art = skin_file is not None
+        self._pixmap = studio_illustration(self._asset_name)
+
+    def _on_theme_changed(self, _mode):
+        if not isValid(self):
+            return
+        self._reload_pixmap()
+        self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         if not self._pixmap.isNull():
-            if theme_name() == 'dark':
+            if theme_name() == 'dark' and not self._using_skin_art:
                 # The line art is ink on transparency; give it a paper card to sit on.
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor('#F2F1EC'))
@@ -82,6 +133,7 @@ class PageCanvas(QLabel):
     region_clicked = Signal(int)
     regions_selected = Signal(object, str)
     region_context_menu = Signal(int, object)
+    canvas_context_menu = Signal(object)
     bubble_created = Signal(object)
     text_edit_requested = Signal(int)
     repair_stroke_finished = Signal(object, int, bool)
@@ -428,7 +480,8 @@ class PageCanvas(QLabel):
             self.region_context_menu.emit(index, event.globalPos())
             event.accept()
             return
-        super().contextMenuEvent(event)
+        self.canvas_context_menu.emit(event.globalPos())
+        event.accept()
 
     def _drag_region_to(self, point):
         hit, start, original = self._region_drag
@@ -860,6 +913,8 @@ class ImagePreview(QWidget):
     region_clicked = Signal(int)
     regions_selected = Signal(object, str)
     region_context_menu = Signal(int, object)
+    canvas_context_menu = Signal(object)
+    canvas_interaction = Signal()
     bubble_created = Signal(object)
     zoom_changed = Signal(object)
     color_picked = Signal(object)
@@ -981,6 +1036,7 @@ class ImagePreview(QWidget):
         self._stack.addWidget(self._scroll)
 
     def _connect_retouch_signals(self, label):
+        label.canvas_context_menu.connect(self.canvas_context_menu)
         label.text_edit_requested.connect(self.text_edit_requested)
         label.repair_stroke_finished.connect(self.repair_stroke_finished)
         label.rectangle_restore_requested.connect(self.rectangle_restore_requested)
@@ -1103,6 +1159,7 @@ class ImagePreview(QWidget):
                 round(left - (event.position().x() - start.x())))
             self._scroll.verticalScrollBar().setValue(
                 round(top - (event.position().y() - start.y())))
+            self.canvas_interaction.emit()
             return True
         if event.type() == QEvent.MouseButtonRelease and self._pan is not None:
             self._pan = None
@@ -1130,6 +1187,7 @@ class ImagePreview(QWidget):
         vertical = self._scroll.verticalScrollBar()
         horizontal.setValue(horizontal.value() - dx)
         vertical.setValue(vertical.value() - dy)
+        self.canvas_interaction.emit()
 
     def set_image(self, path):
         try:
@@ -1214,6 +1272,7 @@ class ImagePreview(QWidget):
         self._zoom = None if factor is None else max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(factor)))
         self._fit_width = False
         self._update_scaled()
+        self.canvas_interaction.emit()
         self.zoom_changed.emit(None if self._zoom is None else self._scale)
 
     def set_space_pan(self, active):
@@ -1264,6 +1323,7 @@ class ImagePreview(QWidget):
         self._zoom = None
         self._fit_width = True
         self._update_scaled()
+        self.canvas_interaction.emit()
         self.zoom_changed.emit('width')
 
     def zoom_by(self, factor):
@@ -1289,6 +1349,7 @@ class ImagePreview(QWidget):
         page = self._label.page_rect()
         horizontal.setValue(round(page.left() + image_x * self._scale - position.x()))
         vertical.setValue(round(page.top() + image_y * self._scale - position.y()))
+        self.canvas_interaction.emit()
         self.zoom_changed.emit(self._scale)
 
     def set_region_creation(self, enabled, *, restore=True):
@@ -1344,6 +1405,45 @@ class ImagePreview(QWidget):
         self._art.setVisible(self.height() >= 230 and self.width() >= 620)
         self._hint.setVisible(self.height() >= 170)
         self._update_scaled()
+
+    def page_rect_in(self, target_widget: QWidget) -> QRect | None:
+        """Return the visible displayed manga page rect in target_widget coords, or None when empty."""
+        if (not isValid(self) or not self.isVisible() or self._original.isNull()
+                or target_widget is None or not isValid(target_widget)):
+            return None
+        current = self._stack.currentWidget()
+        if current is self._empty or current is self._state_panel:
+            return None
+        if getattr(self, '_continuous', False) and hasattr(self, '_strip_scroll'):
+            viewport = self._strip_scroll.viewport()
+            if not viewport.isVisible():
+                return None
+            combined = QRect()
+            for canvas in getattr(self, '_canvas_keys', {}):
+                if not isValid(canvas) or not canvas.isVisible():
+                    continue
+                rect = canvas.rect()
+                if rect.isEmpty():
+                    continue
+                tl = canvas.mapTo(viewport, rect.topLeft())
+                clipped = QRect(tl, rect.size()).intersected(viewport.rect())
+                if not clipped.isEmpty():
+                    combined = clipped if combined.isEmpty() else combined.united(clipped)
+            if combined.isEmpty():
+                return None
+            return QRect(viewport.mapTo(target_widget, combined.topLeft()), combined.size())
+        viewport = self._scroll.viewport()
+        if not viewport.isVisible():
+            return None
+        page = self._label.page_rect()
+        if page.isEmpty():
+            return None
+        aligned = page.toAlignedRect()
+        tl_vp = self._label.mapTo(viewport, aligned.topLeft())
+        clipped = QRect(tl_vp, aligned.size()).intersected(viewport.rect())
+        if clipped.isEmpty():
+            return None
+        return QRect(viewport.mapTo(target_widget, clipped.topLeft()), clipped.size())
 
     def _update_scaled(self):
         if self._original.isNull():
