@@ -7,10 +7,11 @@ from math import pi, sin
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+from shiboken6 import isValid
 
 from ..i18n import tr, ui_language
 from .motion import reduced_motion
-from .theme import color, theme_changed, ui_font
+from .theme import color, connect_theme_changed, ui_font
 
 
 STAGE_ORDER = ["start", "detect", "ocr", "translate", "inpaint", "typeset", "save"]
@@ -125,7 +126,7 @@ class StepPanel(QWidget):
         self.setFixedHeight(_NORMAL_HEIGHT)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setMouseTracking(True)
-        theme_changed.changed.connect(self._refresh)
+        connect_theme_changed(self, self._refresh)
 
         self._pulse_timer = QTimer(self)
         self._pulse_timer.setInterval(_PULSE_INTERVAL_MS)
@@ -565,7 +566,9 @@ class StepPanel(QWidget):
         if self._pulse_timer.isActive():
             self._pulse_timer.stop()
 
-    def _refresh(self) -> None:
+    def _refresh(self, *_args) -> None:
+        if not isValid(self):
+            return
         views = self._compute_stage_views()
         now = int(self._pulse_clock.elapsed())
         can_flash = self.isVisible() and not reduced_motion()

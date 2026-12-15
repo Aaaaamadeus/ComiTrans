@@ -34,7 +34,8 @@ from .color_picker import TextColorPicker
 from .color_wheel import choose_wheel_color
 from .strip_preview import StripPreview
 from .thumbnail_loader import ThumbnailLoader
-from .theme import color, set_themed_icon, theme_changed, ui_font
+from shiboken6 import isValid
+from .theme import color, connect_theme_changed, set_themed_icon, ui_font
 from .manga_components import PanelHeading
 from .motion import (
     STANDARD,
@@ -360,12 +361,15 @@ class EditorPage(QWidget):
             self._retouch_icon_bindings.append((control, name))
             self._retouch_icon_buttons[name] = button
             grid.addWidget(button, index // 2, index % 2)
-        theme_changed.changed.connect(self._refresh_retouch_icons)
+        connect_theme_changed(self, self._refresh_retouch_icons)
         self._refresh_retouch_icons()
 
     def _refresh_retouch_icons(self, *_args):
+        if not isValid(self):
+            return
         for control, name in self._retouch_icon_bindings:
-            control.setIcon(retouch_icon(name, color('ink'), color('disabled')))
+            if isValid(control):
+                control.setIcon(retouch_icon(name, color('ink'), color('disabled')))
 
     @staticmethod
     def _inspector_section(title):

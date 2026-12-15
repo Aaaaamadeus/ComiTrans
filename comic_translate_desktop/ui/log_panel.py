@@ -11,7 +11,8 @@ import unicodedata
 from PySide6.QtCore import QTimer, Qt, QSettings, Signal
 from PySide6.QtGui import QColor, QFont, QTextCursor, QTextBlockFormat, QTextOption, QTextBlockUserData, QFontMetricsF, QTextCharFormat
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QPlainTextEdit, QComboBox, QLineEdit, QPushButton, QSpinBox, QMenu, QMessageBox, QFileDialog
-from .theme import color, log_font, theme_changed
+from shiboken6 import isValid
+from .theme import color, connect_theme_changed, log_font
 from .manga_components import PanelHeading
 
 
@@ -118,10 +119,10 @@ class LogPanel(QFrame):
         self.filter_timer.setSingleShot(True)
         self.filter_timer.setInterval(180)
         self.filter_timer.timeout.connect(self._refilter)
-        theme_changed.changed.connect(self._on_theme_changed)
+        connect_theme_changed(self, self._on_theme_changed)
 
     def _on_theme_changed(self, _mode):
-        if not self.records:
+        if not isValid(self) or not isValid(self.view) or not self.records:
             return
         keep_follow = self.following
         bar = self.view.verticalScrollBar()

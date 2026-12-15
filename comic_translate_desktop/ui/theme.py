@@ -1,7 +1,7 @@
 """Shared monochrome tokens; UI fonts never enter the typesetter config."""
 from __future__ import annotations
 from functools import lru_cache
-from weakref import ref as weakref
+from weakref import WeakMethod, ref as weakref
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QIcon, QPalette
 from PySide6.QtWidgets import QGraphicsDropShadowEffect
@@ -46,6 +46,37 @@ class _ThemeHub(QObject):
 
 
 theme_changed = _ThemeHub()
+
+
+def connect_theme_changed(owner, callback):
+    """Connect a theme-change callback without keeping a destroyed QObject alive."""
+    owner_ref = weakref(owner)
+    slot_ref = (
+        WeakMethod(callback)
+        if getattr(callback, '__self__', None) is owner
+        else None
+    )
+
+    def _disconnect(*_args):
+        try:
+            theme_changed.changed.disconnect(_dispatch)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _dispatch(mode):
+        target = owner_ref()
+        if target is None or not isValid(target):
+            _disconnect()
+            return
+        fn = slot_ref() if slot_ref is not None else callback
+        if fn is None:
+            _disconnect()
+            return
+        fn(mode)
+
+    theme_changed.changed.connect(_dispatch)
+    owner.destroyed.connect(_disconnect)
+    return _disconnect
 
 
 def theme_name():
