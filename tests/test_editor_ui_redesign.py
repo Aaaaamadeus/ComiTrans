@@ -160,6 +160,23 @@ class EditorUiRedesignTests(unittest.TestCase):
         self.assertEqual(set(rows.values()), {2})
         self.assertIs(editor._fill_menu_btn.parentWidget(), editor._color_controls)
 
+    def _assert_format_painter_panel(self, editor):
+        editor._retouch_icon_buttons['format-painter'].click()
+        self.app.processEvents()
+        panel = editor._format_painter_panel
+        self.assertTrue(panel.isVisible())
+        canvas_frame = editor.preview.parentWidget()
+        self.assertTrue(canvas_frame.rect().contains(panel.geometry()), (panel.geometry(), canvas_frame.rect()))
+        for child in (*editor._format_option_checks.values(), editor._format_resample_btn, editor._format_undo_btn, editor._format_collapse_btn):
+            self.assertTrue(child.isVisibleTo(panel))
+            mapped = QRect(child.mapTo(panel, child.rect().topLeft()), child.size())
+            self.assertTrue(panel.rect().contains(mapped), (child.text(), mapped, panel.rect()))
+        editor._format_collapse_btn.click()
+        self.app.processEvents()
+        self.assertFalse(panel.isVisible())
+        editor._brush_cancel_btn.click()
+        self.app.processEvents()
+
     def test_retouch_tools_are_exclusive_and_favorites_can_reopen(self):
         window = self._make_window(1024, 720)
         window._nav_editor.click()
@@ -213,6 +230,7 @@ class EditorUiRedesignTests(unittest.TestCase):
         src_rect = editor._source_toggle.geometry()
         inp_rect = editor._text_input.geometry()
         self.assertFalse(src_rect.intersects(inp_rect))
+        self._assert_format_painter_panel(editor)
 
         editor._inspector_tabs.setCurrentIndex(1)
         editor._advanced_style_toggle.setChecked(True)
@@ -249,18 +267,19 @@ class EditorUiRedesignTests(unittest.TestCase):
         window._add_paths([str(page)])
         window.resize(820, 480)
         self.app.processEvents()
-        window._pref_toggle.click()
+        window._pref_toggle.setChecked(True)
+        window._section_advanced.set_expanded(True)
         QTest.qWait(50)
 
         self.assertTrue(window._pref_container.isVisible())
-        card = window.findChild(type(window._pref_container.parentWidget()), 'controlCard')
+        card = window.findChild(type(window._settings_panel), 'settingsInspector')
         self.assertIsNotNone(card)
         card_rect = card.rect()
         pref_rect = QRect(
             window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
             window._pref_container.size(),
         )
-        self.assertTrue(card_rect.contains(pref_rect), f'pref_container overflowed controlCard: {pref_rect} vs {card_rect}')
+        self.assertTrue(card_rect.contains(pref_rect), f'pref_container overflowed settingsInspector: {pref_rect} vs {card_rect}')
         vp_rect = window._pref_container.viewport().rect()
         for box in window._pref_container.findChildren(QCheckBox):
             if box.isVisibleTo(window._pref_container):
@@ -269,7 +288,7 @@ class EditorUiRedesignTests(unittest.TestCase):
                 vp_box = QRect(box.mapTo(window._pref_container.viewport(), box.rect().topLeft()), box.size())
                 self.assertTrue(vp_rect.contains(vp_box), f'{box.text()} clipped inside viewport: {vp_box} vs {vp_rect}')
                 card_box = QRect(box.mapTo(card, box.rect().topLeft()), box.size())
-                self.assertTrue(card_rect.contains(card_box), f'{box.text()} overflowed controlCard: {card_box} vs {card_rect}')
+                self.assertTrue(card_rect.contains(card_box), f'{box.text()} overflowed settingsInspector: {card_box} vs {card_rect}')
 
     def test_820x640_text_editor_height_and_direct_quick_size_sync(self):
         window = self._make_window(820, 640)
@@ -313,7 +332,7 @@ class EditorUiRedesignTests(unittest.TestCase):
             editor._fill_menu,
             editor._font_menu,
             editor._favorite_fonts.manage_menu,
-            window._font_picker.manage_menu,
+            window._task_menu,
         ):
             self.assertFalse(any(action.menu() is not None for action in menu.actions()))
 
@@ -434,6 +453,7 @@ class EditorUiRedesignTests(unittest.TestCase):
                             self.assertTrue(toolbar.rect().contains(mapped), (lang, width, mapped, toolbar.rect()))
 
                         self._assert_canvas_rail(editor)
+                        self._assert_format_painter_panel(editor)
 
                         for btn in (editor._line_break_btn, editor._expand_btn):
                             self.assertTrue(btn.isVisible(), (lang, width, btn.text()))

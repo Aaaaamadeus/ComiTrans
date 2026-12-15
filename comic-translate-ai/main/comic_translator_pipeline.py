@@ -33,6 +33,7 @@ from comic_translate_core.chinese import (
 )
 from comic_translate_core.ocr import create_ocr, recognize_regions
 from comic_translate_core.layout_options import normalize_text_color, normalize_vertical_alignment
+from comic_translate_core.model_options import normalize_temperature, normalize_thinking_level
 from comic_translate_core.watermark import apply_watermark
 from onnx_text_detector import create_text_detector
 import font_probe
@@ -92,6 +93,8 @@ class ComicTranslatorPipeline:
                  multimodal=False,
                  multimodal_font_probe=False,
                  disable_thinking=True,
+                 thinking_level=None,
+                 temperature=None,
                  font_probe_samples=3,
                  ocr_model_path=None,
                  baberu_ocr_model_path=None,
@@ -125,7 +128,9 @@ class ComicTranslatorPipeline:
         # 需要数千 reasoning token，见 docs/FONT_STYLE_STRATEGY.md §4.14。
         self.multimodal_font_probe = bool(multimodal_font_probe)
         # 关闭思考模式：实测翻译 completion 从 214 降到 51、耗时减半，译文质量相当（§4.15）
-        self.disable_thinking = bool(disable_thinking)
+        self.thinking_level = normalize_thinking_level(thinking_level, disable_thinking=disable_thinking)
+        self.disable_thinking = (self.thinking_level == "off")
+        self.temperature = normalize_temperature(temperature)
         # 字体判别的多采样投票次数（≥2 时过半才采纳，用于收敛单次判定的抖动）
         self.font_probe_samples = int(font_probe_samples or 1)
         self.watermark_enabled = bool(watermark_enabled)

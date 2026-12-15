@@ -23,6 +23,8 @@ _PATHS = {
     'more': 'M5 12h.1M12 12h.1M19 12h.1',
     'zoom': 'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6M7 10h6m-3-3v6',
     'fonts': 'M4 17l5-11 5 11m-8-3h6m4-2h5m-5 4h5m-5-8h5',
+    'format-painter': 'M4 5h13v5H4zM17 7.5h3v4l-7 2V16m-2 0h4v5h-4z',
+    'format-options': 'M4 7h16M4 12h16M4 17h16M9 5v4M15 10v4M10 15v4',
 }
 
 

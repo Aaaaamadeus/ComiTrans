@@ -60,6 +60,8 @@ class Diagnostics:
                 f"- Python: {sys.version.split()[0]}",
                 f"- PySide6: {pyside_version}",
                 f"- 翻译模型: {config.get('translation_model', '')}",
+                f"- 温度: {config.get('temperature') if config.get('temperature') is not None else '模型默认'}",
+                f"- 思考程度: {config.get('thinking_level', 'off')}",
                 f"- API Base URL: {config.get('api_base_url', '')}",
                 f"- API Key: {key_display}",
                 f"- 字体大小: {config.get('font_size', 16)}",

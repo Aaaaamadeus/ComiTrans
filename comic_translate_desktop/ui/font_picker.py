@@ -9,7 +9,7 @@ from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .. import config
 from comic_translate_core.chinese import convert_chinese
@@ -28,58 +28,53 @@ class TranslationFontPicker(QWidget):
         self.setAccessibleName(tr('译文默认字体与字体导入'))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
+        layout.setSpacing(6)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
-        row.addWidget(QLabel(tr('译文字体')))
+        caption = QLabel(tr('译文字体'))
+        caption.setFixedWidth(84)
+        row.addWidget(caption)
         self.combo = SearchableFontCombo()
-        self.combo.setMinimumWidth(160)
-        self.combo.setMaximumWidth(320)
-        self.combo.setMinimumContentsLength(18)
+        self.combo.setMinimumWidth(110)
+        self.combo.setMinimumContentsLength(10)
         self.combo.setSizeAdjustPolicy(SearchableFontCombo.AdjustToMinimumContentsLengthWithIcon)
         self.combo.setToolTip(tr('指定字体用于全部译文；自动匹配保留漫画风格。缺字自动回退到内置中文字体。'))
         self.combo.setAccessibleName(tr('翻译默认字体'))
         row.addWidget(self.combo, 1)
-        self.manage_button = QToolButton(self)
-        self.manage_button.setText(tr('字体管理'))
-        self.manage_button.setProperty('role', 'chip')
-        self.manage_button.setProperty('compact', True)
-        self.manage_button.setProperty('menuButton', True)
-        self.manage_button.setPopupMode(QToolButton.InstantPopup)
-        self.manage_button.setToolTip(tr('字体库与本地字体导入'))
-        self.manage_menu = QMenu(self.manage_button)
-        self._library_action = self.manage_menu.addAction(tr('字体库…'), self._open_library)
-        self._import_action = self.manage_menu.addAction(tr('导入本地字体…'), self._choose_fonts)
-        self.manage_button.setMenu(self.manage_menu)
-        row.addWidget(self.manage_button)
-        self.import_button = QPushButton(tr('导入字体'), self)
+        layout.addLayout(row)
+
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(6)
+        self.import_button = QPushButton(tr('导入字体'))
         set_themed_icon(self.import_button, 'plus')
         self.import_button.setProperty('role', 'quiet')
         self.import_button.setProperty('compact', True)
         self.import_button.setToolTip(tr('导入 TTF、OTF、TTC 或 OTC；字体集合使用第一个款式'))
-        self.import_button.hide()
-        self.library_button = QPushButton(tr('字体库'), self)
+        actions_row.addWidget(self.import_button)
+        self.library_button = QPushButton(tr('字体库'))
         self.library_button.setProperty('role', 'quiet')
         self.library_button.setProperty('compact', True)
         self.library_button.setToolTip(tr('检索完整开源字体目录，按需下载后离线使用'))
         self.library_button.clicked.connect(self._open_library)
-        self.library_button.hide()
+        actions_row.addWidget(self.library_button)
+        actions_row.addStretch(1)
+        layout.addLayout(actions_row)
         self.preview = QLabel()
-        self.preview.setFixedHeight(34)
-        self.preview.setMaximumWidth(300)
+        self.preview.setObjectName('fontPreviewBox')
+        self.preview.setFixedHeight(38)
+        self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.preview.setAccessibleName(tr('实际译文字体预览'))
-        row.addWidget(self.preview, 1)
-        row.addStretch(1)
-        layout.addLayout(row)
+        layout.addWidget(self.preview)
+
         self.name_label = QLabel()
         self.name_label.setObjectName('fontChoiceName')
         self.name_label.setAccessibleName(tr('译文默认字体完整名称'))
         self.name_label.setTextFormat(Qt.PlainText)
         self.name_label.setWordWrap(True)
-        self.name_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout.addWidget(self.name_label)
+        self.name_label.setVisible(False)
         self.status = QLabel()
         self.status.setProperty('muted', True)
         self.status.setWordWrap(True)
@@ -118,9 +113,12 @@ class TranslationFontPicker(QWidget):
         self._update_preview()
 
     def _update_preview(self):
-        self.name_label.setText(tr(tr('当前字体：') + self.combo.itemText(self.combo.currentIndex())))
-        self.name_label.setToolTip(tr(self.combo.itemData(self.combo.currentIndex(), Qt.ToolTipRole) or ''))
-        self.name_label.setVisible(bool(self.combo.currentData()))
+        current_name = self.combo.itemText(self.combo.currentIndex())
+        desc = self.combo.itemData(self.combo.currentIndex(), Qt.ToolTipRole) or ''
+        self.name_label.setText(current_name)
+        self.name_label.setVisible(False)
+        tooltip = f'{current_name}\n{desc}'.strip() if desc else current_name
+        self.combo.setToolTip(tr(tooltip) if tooltip else tr('指定字体用于全部译文；自动匹配保留漫画风格。缺字自动回退到内置中文字体。'))
         if str(config.MAIN_DIR) not in sys.path:
             sys.path.insert(0, str(config.MAIN_DIR))
         from vertical_typesetter import VerticalTypesetter
@@ -138,7 +136,7 @@ class TranslationFontPicker(QWidget):
         fallbacks = self._settings.get('font_fallbacks') or [str(config.AI_ROOT / value) for value in config.FONT_DEFAULTS.values()]
         typesetter = VerticalTypesetter(fonts, 18, fallback_fonts=fallbacks)
         dpr = self.devicePixelRatioF()
-        image = Image.new('RGB', (round(300 * dpr), round(34 * dpr)), 'white')
+        image = Image.new('RGB', (round(280 * dpr), round(34 * dpr)), 'white')
         sample = convert_chinese('故事，从这里开始。Aa 0123', self._settings.get('target_language'))
         typesetter.draw_text(image, [0, 0, image.width, image.height], sample,
                              'dialogue', direction=0, target_font_size=round(18 * dpr))
@@ -192,4 +190,4 @@ class TranslationFontPicker(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.preview.setVisible(self.width() >= 620)
+        self.preview.setVisible(True)

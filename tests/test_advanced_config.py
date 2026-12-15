@@ -164,11 +164,11 @@ class AdvancedConfigTests(unittest.TestCase):
 
     def test_new_page_strings_are_translated_in_english_and_japanese(self):
         expected = {
-            'en': dict(tab='04  Detailed settings', workers='Max parallel pages',
+            'en': dict(tab='Detailed settings', workers='Max parallel pages',
                        group='Model files', reset='Restore recommended defaults',
                        labels=['Detector model', 'Inpainting model', 'CharSpot OCR folder',
                                'manga-ocr folder', 'Baberu OCR folder']),
-            'ja': dict(tab='04  詳細設定', workers='最大並列ページ数',
+            'ja': dict(tab='詳細設定', workers='最大並列ページ数',
                        group='モデルファイル', reset='推奨の既定値に戻す',
                        labels=['検出モデル', '修復モデル', 'CharSpot OCR フォルダー',
                                'manga-ocr フォルダー', 'Baberu OCR フォルダー']),
@@ -176,7 +176,7 @@ class AdvancedConfigTests(unittest.TestCase):
         for code, spec in expected.items():
             with self.subTest(language=code):
                 set_ui_language(code)
-                self.assertEqual(tr('04  详细配置'), spec['tab'])
+                self.assertEqual(tr('详细配置'), spec['tab'])
                 self.assertEqual(tr('最大并行页数'), spec['workers'])
                 section = AdvancedConfigSection(config.load_ai_config())
                 self.addCleanup(destroy_widget, section)

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import sys
+from weakref import ref as weakref
 
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QDialog, QMainWindow
+from shiboken6 import isValid
 
-from .theme import theme, theme_changed
+from .theme import connect_theme_changed, theme
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
@@ -23,7 +25,7 @@ def _colorref(value):
 
 def apply_window_chrome(window):
     """Tint the native caption, border and text; no-op outside Windows."""
-    if sys.platform != 'win32':
+    if sys.platform != 'win32' or window is None or not isValid(window):
         return False
     try:
         import ctypes
@@ -48,7 +50,14 @@ def apply_window_chrome(window):
 
 
 def watch_window_chrome(window):
-    theme_changed.changed.connect(lambda *_: apply_window_chrome(window))
+    window_ref = weakref(window)
+
+    def _on_theme_changed(_mode):
+        target = window_ref()
+        if target is not None and isValid(target):
+            apply_window_chrome(target)
+
+    connect_theme_changed(window, _on_theme_changed)
 
 
 class _ChromeWatcher(QObject):

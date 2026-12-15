@@ -12,9 +12,35 @@ STYLE_DEFAULTS = dict(style='dialogue', font_reference=None, font_size=0, direct
                       text_scale_x=1.0, text_scale_y=1.0, text_rotation=0.0,
                       outline_width=None)
 
+FORMAT_PAINTER_GROUPS = (
+    ('font', '字体', ('style', 'font_reference')),
+    ('font_size', '大小', ('font_size',)),
+    ('text_style', '字体样式', ('text_effect', 'outline_width', 'vertical_alignment')),
+    ('text_color', '文字颜色', ('text_color',)),
+    ('direction', '排版方向', ('direction',)),
+    ('text_scale', '拉伸度', ('text_scale_x', 'text_scale_y')),
+    ('text_rotation', '旋转度', ('text_rotation',)),
+)
+
 
 def lettering_style(item):
     return {key: deepcopy(item.get(key, default)) for key, default in STYLE_DEFAULTS.items()}
+
+
+def filter_lettering_style(style, enabled_groups=None):
+    """Return only the lettering attributes enabled for the Format Painter."""
+    if style is None:
+        return {}
+    if enabled_groups is None:
+        return {key: deepcopy(value) for key, value in style.items() if key in STYLE_DEFAULTS}
+    enabled = set(enabled_groups)
+    allowed = {
+        key
+        for group_id, _label, keys in FORMAT_PAINTER_GROUPS
+        if group_id in enabled
+        for key in keys
+    }
+    return {key: deepcopy(style[key]) for key in allowed if key in style}
 
 
 def apply_lettering_style(item, patch):

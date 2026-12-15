@@ -23,12 +23,19 @@ from ..pdf_utils import PdfProcessingError
 from ..editor_jobs import LatestJobQueue, read_page, read_project_pages, read_transcript, SaveRequest
 from .editor_history import PageEdit, PageEditHistory, RepairHistoryEdit
 from ..lettering_transform import text_transform, transform_layer, outline_width
-from ..productivity import STYLE_DEFAULTS, lettering_style, apply_lettering_style
+from ..productivity import (
+    FORMAT_PAINTER_GROUPS,
+    STYLE_DEFAULTS,
+    apply_lettering_style,
+    filter_lettering_style,
+    lettering_style,
+)
 from .color_picker import TextColorPicker
 from .color_wheel import choose_wheel_color
 from .strip_preview import StripPreview
 from .thumbnail_loader import ThumbnailLoader
-from .theme import color, set_themed_icon, theme_changed, ui_font
+from shiboken6 import isValid
+from .theme import color, connect_theme_changed, set_themed_icon, ui_font
 from .manga_components import PanelHeading
 from .motion import (
     STANDARD,
@@ -124,6 +131,8 @@ class _BlockItemDelegate(QStyledItemDelegate):
 
 
 class EditorPage(QWidget):
+    FORMAT_PAINTER_SETTINGS_KEY = 'ui/editorFormatPainterFields'
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.config = load_ai_config()
@@ -170,6 +179,7 @@ class EditorPage(QWidget):
         self._pending_style_keys = set()
         self._pending_style_rows = []
         self._style_clipboard = None
+        self._style_source_row = None
         self._style_history = []
         self._edit_history = PageEditHistory()
         self._cleaned_image = None
@@ -192,6 +202,7 @@ class EditorPage(QWidget):
         self._edit_revision = 0
         self._text_dialog = None
         self._preview_dirty = False
+        self._full_render_needed = False
         self._layer_cache = {}
         self._font_typesetters = {}
         self._preview_timer = QTimer(self)
@@ -211,6 +222,7 @@ class EditorPage(QWidget):
 
     def _init_typesetter(self):
         self._layer_cache.clear()
+        self._full_render_needed = True
         self._font_typesetters.clear()
         if str(MAIN_DIR) not in sys.path:
             sys.path.insert(0, str(MAIN_DIR))
@@ -328,6 +340,7 @@ class EditorPage(QWidget):
     def _populate_retouch_rail(self, grid):
         controls = (
             (self._text_tool, 'text'), (self._add_bubble_btn, 'bubble'),
+            (self._format_painter_action, 'format-painter'), (self._format_options_btn, 'format-options'),
             (self._brush_tool, 'repair-brush'), (self._repair_btn, 'repair'),
             (self._rectangle_tool, 'rectangle'), (self._wand_tool, 'wand'),
             (self._lasso_tool, 'lasso'), (self._clear_selection_action, 'clear-selection'),
@@ -348,12 +361,15 @@ class EditorPage(QWidget):
             self._retouch_icon_bindings.append((control, name))
             self._retouch_icon_buttons[name] = button
             grid.addWidget(button, index // 2, index % 2)
-        theme_changed.changed.connect(self._refresh_retouch_icons)
+        connect_theme_changed(self, self._refresh_retouch_icons)
         self._refresh_retouch_icons()
 
     def _refresh_retouch_icons(self, *_args):
+        if not isValid(self):
+            return
         for control, name in self._retouch_icon_bindings:
-            control.setIcon(retouch_icon(name, color('ink'), color('disabled')))
+            if isValid(control):
+                control.setIcon(retouch_icon(name, color('ink'), color('disabled')))
 
     @staticmethod
     def _inspector_section(title):
@@ -622,7 +638,7 @@ class EditorPage(QWidget):
         page_head = QHBoxLayout()
         page_head.setContentsMargins(0, 0, 0, 0)
         page_head.setSpacing(6)
-        heading = PanelHeading('01', tr('页面'), sidebar=True)
+        heading = PanelHeading('', tr('页面'), sidebar=True)
         page_head.addWidget(heading, 1)
         self._page_count_label = QLabel(tr('{_0} 页', _0=0))
         self._page_count_label.setProperty('muted', True)
@@ -676,7 +692,7 @@ class EditorPage(QWidget):
         canvas_layout = QVBoxLayout(canvas)
         canvas_layout.setContentsMargins(4, 0, 4, 0)
         canvas_layout.setSpacing(6)
-        self._canvas_heading = PanelHeading('02', tr('页面预览'))
+        self._canvas_heading = PanelHeading('', tr('页面预览'))
         canvas_layout.addWidget(self._canvas_heading)
         self.preview = StripPreview(import_action=True, illustration='studio-editor-v1.png')
         self._strip_toggle.toggled.connect(self.preview.set_continuous)
@@ -724,6 +740,15 @@ class EditorPage(QWidget):
         self._add_bubble_btn.setAccessibleName(tr('添加气泡框'))
         self._add_bubble_btn.setCheckable(True)
         self._add_bubble_btn.setToolTip(tr('在画布上拖动一个矩形，添加可自由编辑的文字气泡框。'))
+        self._format_painter_action = QAction(tr('格式刷'), self)
+        self._format_painter_action.setCheckable(True)
+        self._format_painter_action.setToolTip(
+            tr('启用格式刷：吸取当前气泡格式，点击或 Shift 框选目标气泡应用已勾选格式；Esc 退出。'))
+        self._format_options_btn = QToolButton(self)
+        self._format_options_btn.setCheckable(True)
+        self._format_options_btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self._format_options_btn.setAccessibleName(tr('格式刷选项栏'))
+        self._format_options_btn.setToolTip(tr('展开或收起格式刷快捷勾选栏'))
         self._repair_btn = QPushButton()
         self._repair_btn.setAccessibleName(tr('修补选区'))
         self._repair_undo = QPushButton(tr('撤回修补'), self)
@@ -737,9 +762,96 @@ class EditorPage(QWidget):
         self._wand_tool.toggled.connect(self._toggle_retouch_tool)
         self._lasso_tool.toggled.connect(self._toggle_retouch_tool)
         self._add_bubble_btn.toggled.connect(self._toggle_bubble_creation)
+        self._format_painter_action.toggled.connect(self._toggle_format_painter_action)
+        self._format_options_btn.toggled.connect(self._toggle_format_painter_panel)
         self._repair_btn.clicked.connect(self._start_background_repair)
         self._repair_undo.clicked.connect(self.undo_background_repair)
         self._populate_retouch_rail(canvas_tools)
+
+        self._format_painter_panel = QFrame(canvas)
+        self._format_painter_panel.setObjectName('formatPainterPanel')
+        self._format_painter_panel.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Maximum)
+        fp_layout = QVBoxLayout(self._format_painter_panel)
+        fp_layout.setContentsMargins(9, 7, 9, 8)
+        fp_layout.setSpacing(4)
+        fp_head = QHBoxLayout()
+        fp_head.setContentsMargins(0, 0, 0, 0)
+        fp_head.setSpacing(4)
+        fp_title = QLabel(tr('格式刷选项'))
+        fp_title.setObjectName('cardTitle')
+        fp_head.addWidget(fp_title, 1)
+        self._format_collapse_btn = QToolButton()
+        self._format_collapse_btn.setObjectName('blockNavBtn')
+        self._format_collapse_btn.setProperty('compact', True)
+        self._format_collapse_btn.setProperty('role', 'chip')
+        self._format_collapse_btn.setFixedSize(22, 22)
+        set_themed_icon(self._format_collapse_btn, 'chevron-left', size=12)
+        self._format_collapse_btn.setAccessibleName(tr('收起格式刷选项栏'))
+        self._format_collapse_btn.setToolTip(tr('收起格式刷选项栏'))
+        self._format_collapse_btn.clicked.connect(lambda: self._format_options_btn.setChecked(False))
+        fp_head.addWidget(self._format_collapse_btn)
+        fp_layout.addLayout(fp_head)
+
+        self._format_source_label = QLabel(tr('未取样'))
+        self._format_source_label.setProperty('muted', True)
+        fp_layout.addWidget(self._format_source_label)
+
+        fp_div_top = QFrame()
+        fp_div_top.setObjectName('hairlineRule')
+        fp_div_top.setFrameShape(QFrame.HLine)
+        fp_layout.addWidget(fp_div_top)
+
+        default_groups = [group_id for group_id, _label, _keys in FORMAT_PAINTER_GROUPS]
+        raw_groups = QSettings().value(self.FORMAT_PAINTER_SETTINGS_KEY, None)
+        enabled_groups = set(default_groups)
+        if isinstance(raw_groups, str):
+            try:
+                parsed = json.loads(raw_groups)
+                if isinstance(parsed, list):
+                    enabled_groups = {gid for gid in parsed if gid in enabled_groups}
+            except (ValueError, TypeError):
+                pass
+        elif isinstance(raw_groups, (list, tuple)):
+            enabled_groups = {gid for gid in raw_groups if gid in enabled_groups}
+
+        group_tips = {
+            'font': tr('同步字体与预设风格'),
+            'font_size': tr('同步字号大小'),
+            'text_style': tr('同步描边效果、描边宽度与竖排列对齐'),
+            'text_color': tr('同步文字颜色'),
+            'direction': tr('同步横排或竖排方向'),
+            'text_scale': tr('同步横向与纵向拉伸度'),
+            'text_rotation': tr('同步文字旋转度'),
+        }
+        self._format_option_checks = {}
+        for group_id, label, _keys in FORMAT_PAINTER_GROUPS:
+            checkbox = QCheckBox(tr(label))
+            checkbox.setChecked(group_id in enabled_groups)
+            checkbox.setToolTip(group_tips.get(group_id, ''))
+            checkbox.toggled.connect(self._save_format_painter_options)
+            self._format_option_checks[group_id] = checkbox
+            fp_layout.addWidget(checkbox)
+
+        fp_div_bottom = QFrame()
+        fp_div_bottom.setObjectName('hairlineRule')
+        fp_div_bottom.setFrameShape(QFrame.HLine)
+        fp_layout.addWidget(fp_div_bottom)
+
+        self._format_resample_btn = QPushButton(tr('重新取样'))
+        self._format_resample_btn.setProperty('compact', True)
+        self._format_resample_btn.setProperty('role', 'chip')
+        self._format_resample_btn.setToolTip(tr('以当前选中的气泡重新作为格式刷来源'))
+        self._format_resample_btn.clicked.connect(self.copy_style)
+        fp_layout.addWidget(self._format_resample_btn)
+
+        self._format_undo_btn = QPushButton(tr('撤销样式'))
+        self._format_undo_btn.setProperty('compact', True)
+        self._format_undo_btn.setProperty('role', 'chip')
+        self._format_undo_btn.setToolTip(tr('撤销最近一次格式刷应用'))
+        self._format_undo_btn.clicked.connect(self.undo_style)
+        fp_layout.addWidget(self._format_undo_btn)
+
+        self._format_painter_panel.hide()
 
         self._fill_menu_btn = QToolButton()
         self._fill_menu_btn.setText(tr('填色'))
@@ -823,6 +935,7 @@ class EditorPage(QWidget):
         canvas_content.setContentsMargins(0, 0, 0, 0)
         canvas_content.setSpacing(6)
         canvas_content.addWidget(canvas_tools_frame, 0, Qt.AlignTop)
+        canvas_content.addWidget(self._format_painter_panel, 0, Qt.AlignTop)
         canvas_content.addWidget(self.preview, 1)
         canvas_layout.addLayout(canvas_content, 1)
         self.splitter.addWidget(canvas)
@@ -841,7 +954,7 @@ class EditorPage(QWidget):
         header_layout.setContentsMargins(12, 6, 12, 6)
         header_layout.setSpacing(4)
         self._header_layout = header_layout
-        self._inspector_heading = PanelHeading('03', tr('文本与排版'), sidebar=True)
+        self._inspector_heading = PanelHeading('', tr('文本与排版'), sidebar=True)
         header_layout.addWidget(self._inspector_heading)
         bubble_bar = QHBoxLayout()
         bubble_bar.setContentsMargins(0, 0, 0, 0)
@@ -938,7 +1051,7 @@ class EditorPage(QWidget):
         self.block_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.block_list.customContextMenuRequested.connect(self._show_block_list_context_menu)
         self.block_list.setItemDelegate(_BlockItemDelegate(self.block_list))
-        self.block_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.block_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.block_list.currentRowChanged.connect(self._load_properties)
         self.block_list.itemSelectionChanged.connect(self._selection_changed)
         self.block_list.itemClicked.connect(self._brush_list_clicked)
@@ -948,7 +1061,7 @@ class EditorPage(QWidget):
         self._copy_style_btn.clicked.connect(self.copy_style)
         self._style_brush_btn = QPushButton(tr('样式刷'), self)
         self._style_brush_btn.setCheckable(True)
-        self._style_brush_btn.setToolTip(tr('点击目标应用样式；Shift 拖动框选，Ctrl 点击多选；Esc 退出。不会复制译文或气泡位置。'))
+        self._style_brush_btn.setToolTip(tr('点击目标应用已勾选的格式；Shift 拖动框选批量应用；Esc 退出。不会复制译文或气泡位置。'))
         self._undo_style_btn = QPushButton(tr('撤销样式'), self)
         self._undo_style_btn.clicked.connect(self.undo_style)
         for button in (self._copy_style_btn, self._style_brush_btn, self._undo_style_btn):
@@ -1555,11 +1668,7 @@ class EditorPage(QWidget):
         self._show_bubble_context_menu(global_pos)
 
     def _focus_context_bubble(self, index):
-        # Right-clicking an existing member keeps the batch selection and never paints.
-        if index in self.selected_blocks():
-            self.block_list.setCurrentRow(index, QItemSelectionModel.NoUpdate)
-        else:
-            self.block_list.setCurrentRow(index)
+        self._set_current_block(index)
 
     def _show_bubble_context_menu(self, global_pos):
         if not 0 <= self._loaded_row < len(self.items):
@@ -1603,8 +1712,8 @@ class EditorPage(QWidget):
         brush_style = menu.addAction(tr('样式刷'))
         brush_style.setCheckable(True)
         brush_style.setChecked(self._style_brush_btn.isChecked())
-        brush_style.setEnabled(ready and self._style_clipboard is not None)
-        brush_style.toggled.connect(self._style_brush_btn.setChecked)
+        brush_style.setEnabled(ready and (editable or self._style_clipboard is not None))
+        brush_style.toggled.connect(self._toggle_format_painter_action)
         undo_style = menu.addAction(tr('撤销样式'), self.undo_style)
         undo_style.setEnabled(ready and bool(self._style_history))
         menu.addSeparator()
@@ -1777,11 +1886,8 @@ class EditorPage(QWidget):
             return
         row = self._loaded_row if 0 <= self._loaded_row < len(self.items) else 0
         target = max(0, min(len(self.items) - 1, row + delta))
-        if target != self.block_list.currentRow():
-            self.block_list.setCurrentRow(target)
-            item = self.block_list.item(target)
-            if item is not None:
-                self.block_list.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+        if target != self.block_list.currentRow() or self.selected_blocks() != [target]:
+            self._set_current_block(target)
 
     def _refresh_page_counter(self):
         if hasattr(self, '_page_count_label'):
@@ -1876,6 +1982,8 @@ class EditorPage(QWidget):
         self._copy_style_btn.setEnabled(enabled and not restored)
         self._style_brush_btn.setEnabled(enabled and self._style_clipboard is not None)
         self._undo_style_btn.setEnabled(enabled and bool(self._style_history))
+        if hasattr(self, '_format_undo_btn'):
+            self._format_undo_btn.setEnabled(enabled and bool(self._style_history))
         self._update_vertical_alignment_enabled()
         self._update_repair_controls()
 
@@ -2258,7 +2366,11 @@ class EditorPage(QWidget):
         self._add_bubble_btn.setChecked(False)
         self._style_history.clear()
         self._pending_style_keys.clear()
+        self._style_clipboard = None
+        self._style_source_row = None
         self._style_brush_btn.setChecked(False)
+        self._format_options_btn.setChecked(False)
+        self._refresh_format_source_label()
         self.output_path = self.cleaned_path = self.layout_path = None
         self.items = []
         self._loaded_row = -1
@@ -2270,6 +2382,7 @@ class EditorPage(QWidget):
         self._page_watermark_enabled = None
         self._sync_watermark_button(False)
         self._preview_dirty = False
+        self._full_render_needed = False
         self._layer_cache.clear()
         self.block_list.clear()
         self._refresh_block_counter()
@@ -2495,7 +2608,11 @@ class EditorPage(QWidget):
         self._edit_revision = 0
         self._style_history.clear()
         self._pending_style_keys.clear()
+        self._style_clipboard = None
+        self._style_source_row = None
         self._style_brush_btn.setChecked(False)
+        self._format_options_btn.setChecked(False)
+        self._refresh_format_source_label()
         self._loading = True
         self._loaded_row = -1
         self._row_dirty = False
@@ -2505,6 +2622,7 @@ class EditorPage(QWidget):
         self._cleaned_image = None
         self._original_image = None
         self._preview_dirty = False
+        self._full_render_needed = False
         self.preview.set_region(None)
         self._layer_cache.clear()
         self.block_list.clear()
@@ -2542,7 +2660,7 @@ class EditorPage(QWidget):
                 self.block_list.addItem(tr(block))
             self._status.setText(tr('{_0} · {_1} 个文本块', _0=path.name, _1=len(self.items)))
             if self.items:
-                self.block_list.setCurrentRow(0)
+                self._set_current_block(0)
             else:
                 self._status.setText(tr('{_0} · 没有可编辑文本块', _0=path.name))
             self._refresh_block_counter()
@@ -2577,9 +2695,15 @@ class EditorPage(QWidget):
         row = self.block_list.item(index)
         if row is None or not 0 <= index < len(self.items):
             return
-        row.setText(self._block_label(index))
-        row.setData(Qt.UserRole + 2, self._block_payload(index))
-        row.setToolTip(str(self.items[index].get('text', '')))
+        label = self._block_label(index)
+        if row.text() != label:
+            row.setText(label)
+        payload = self._block_payload(index)
+        if row.data(Qt.UserRole + 2) != payload:
+            row.setData(Qt.UserRole + 2, payload)
+        tip = str(self.items[index].get('text', ''))
+        if row.toolTip() != tip:
+            row.setToolTip(tip)
 
     def _get_original_image(self):
         if self._original_image is None:
@@ -2634,6 +2758,7 @@ class EditorPage(QWidget):
                 self._toggle_original_comparison(True)
             self._update_repair_controls()
             self._layer_cache.clear()
+            self._full_render_needed = True
             if any(item.get('restore_original') for item in self.items):
                 self._dirty = self._preview_dirty = True
                 self._edit_revision += 1
@@ -2726,11 +2851,14 @@ class EditorPage(QWidget):
             box, pixels = state.pixels
             self._cleaned_image.paste(pixels, box)
             self._layer_cache.clear()
+            self._full_render_needed = True
         if state.repairs is not None:
             state.repairs.apply(self._repair_history, self._repair_redo)
         if state.styles is not None:
             self._style_history[:] = state.styles
             self._undo_style_btn.setEnabled(bool(self._style_history))
+            if hasattr(self, '_format_undo_btn'):
+                self._format_undo_btn.setEnabled(bool(self._style_history))
         if state.items:
             self._restore_history_items(state.items)
         if state.items:
@@ -2763,7 +2891,7 @@ class EditorPage(QWidget):
             elif current < 0 and self.items:
                 current = 0
             if self.block_list.currentRow() != current:
-                self.block_list.setCurrentRow(current)
+                self.block_list.setCurrentRow(current, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Current)
         finally:
             self.block_list.blockSignals(blocked)
         self._load_properties(current)
@@ -2776,7 +2904,9 @@ class EditorPage(QWidget):
         self._dirty = True
         self._row_dirty = self._row_dirty or properties
         self._preview_dirty = True
-        self._status.setText(tr('● 未保存修改 · {_0}', _0=self.output_path.name))
+        status = tr('● 未保存修改 · {_0}', _0=self.output_path.name)
+        if self._status.text() != status:
+            self._status.setText(status)
         self._refresh_page_dirty_label()
         self._update_edit_history_actions()
 
@@ -2785,7 +2915,9 @@ class EditorPage(QWidget):
         self._dirty = True
         self._preview_dirty = True
         if self.output_path is not None:
-            self._status.setText(tr('● 未保存修改 · {_0}', _0=self.output_path.name))
+            status = tr('● 未保存修改 · {_0}', _0=self.output_path.name)
+            if self._status.text() != status:
+                self._status.setText(status)
         self._refresh_page_dirty_label()
         self._update_edit_history_actions()
 
@@ -2954,46 +3086,69 @@ class EditorPage(QWidget):
         left, top = round(center_x) - width // 2, round(center_y) - height // 2
         return [left, top, left + width, top + height]
 
-    def _update_region_guide(self):
+    def _update_region_guide(self, *, pulse=False):
         masked = self._paint_tool.isChecked() or any(tool.isChecked() for tool in self._mask_tools)
         rectangular = any(tool.isChecked() for tool in self._rectangle_tools)
         has_selection = self._repair_box is not None
         self.preview.set_selected_regions(self.selected_blocks())
+        box = None
+        restored = False
+        if not (rectangular or masked or has_selection) and 0 <= self._loaded_row < len(self.items):
+            item = self.items[self._loaded_row]
+            restored = bool(item.get('restore_original'))
+            if restored:
+                box = list(item['box'][:4])
+                label_text = tr('原图区域：{_0}', _0=', '.join(map(str, box)))
+            else:
+                box = self._mask_box(item, width=self._mask_width.value(),
+                                     height=self._mask_height.value(), offset_x=self._offset_x.value(),
+                                     offset_y=self._offset_y.value())
+                label_text = tr('蒙版区域：') + ', '.join(map(str, box))
+            if self._box_label.text() != label_text:
+                self._box_label.setText(label_text)
+        regions = [
+            (index, tuple(box) if (not (rectangular or masked or has_selection)
+                                   and index == self._loaded_row and box is not None)
+             else tuple(self._mask_box(item)))
+            for index, item in enumerate(self.items)
+        ]
         self.preview.set_regions(
-            [(index, tuple(self._mask_box(item))) for index, item in enumerate(self.items)],
+            regions,
             visible=self._show_mask.isChecked() and not (rectangular or masked))
         if rectangular or (has_selection and self._repair_mask is None):
-            self.preview.set_region(self._repair_box, editable=rectangular and has_selection)
+            self.preview.set_region(self._repair_box, editable=rectangular and has_selection, pulse=pulse)
             return
         if masked or has_selection:
-            self.preview.set_region(None)
+            self.preview.set_region(None, pulse=pulse)
             return
-        box = None
-        if 0 <= self._loaded_row < len(self.items):
-            box = self._mask_box(self.items[self._loaded_row], width=self._mask_width.value(),
-                                 height=self._mask_height.value(), offset_x=self._offset_x.value(),
-                                 offset_y=self._offset_y.value())
-            self._box_label.setText(tr(tr('蒙版区域：') + ', '.join(map(str, box))))
-        restored = 0 <= self._loaded_row < len(self.items) and self.items[self._loaded_row].get('restore_original')
-        if restored:
-            box = list(self.items[self._loaded_row]['box'][:4])
-            self._box_label.setText(tr('原图区域：{_0}', _0=', '.join(map(str, box))))
         self.preview.set_region(box if self._show_mask.isChecked() else None,
-                                editable=box is not None and not restored and len(self.selected_blocks()) <= 1
-                                and not self._style_brush_btn.isChecked())
+                                editable=box is not None and not restored
+                                and not self._style_brush_btn.isChecked()
+                                and not self._zoom_tool_btn.isChecked(),
+                                pulse=pulse)
+
+    def _set_current_block(self, row):
+        if not 0 <= row < self.block_list.count():
+            return
+        self.block_list.setCurrentRow(row, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Current)
+        if self.selected_blocks() != [row]:
+            model_index = self.block_list.model().index(row, 0)
+            selection_model = self.block_list.selectionModel()
+            if selection_model is not None and model_index.isValid():
+                selection_model.select(model_index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Current)
+        item = self.block_list.item(row)
+        if item is not None and self.block_list.isVisible():
+            self.block_list.scrollToItem(item, QAbstractItemView.PositionAtCenter)
 
     def _select_block(self, index):
         """A click on a box in the canvas is the same as picking it in the list."""
         if not 0 <= index < len(self.items):
             return
         if self._style_brush_btn.isChecked():
-            self.block_list.setCurrentRow(index)
+            self._set_current_block(index)
             self.paste_style([index])
             return
-        self.block_list.setCurrentRow(index)
-        item = self.block_list.item(index)
-        if item is not None:
-            self.block_list.scrollToItem(item, QAbstractItemView.PositionAtCenter)
+        self._set_current_block(index)
 
     def selected_blocks(self):
         return sorted(self.block_list.row(item) for item in self.block_list.selectedItems())
@@ -3006,55 +3161,124 @@ class EditorPage(QWidget):
             self.block_list.setCurrentRow(rows[0], QItemSelectionModel.NoUpdate)
         self._refresh_block_counter()
         self._update_region_guide()
-        if len(rows) > 1:
-            self._status.setText(tr('已选 {_0} 个气泡：排版修改应用到所选，译文和位置单独保留。', _0=len(rows)))
 
     def _select_blocks(self, indices, mode='replace'):
         self._store_properties()
-        rows = set(self.selected_blocks()) if mode in ('toggle', 'add') else set()
-        targets = {int(index) for index in indices if 0 <= int(index) < len(self.items)}
-        rows = rows ^ targets if mode == 'toggle' else rows | targets
-        blocked = self.block_list.blockSignals(True)
-        try:
-            for row in range(self.block_list.count()):
-                self.block_list.item(row).setSelected(row in rows)
-            if rows:
-                self.block_list.setCurrentRow(min(rows), QItemSelectionModel.NoUpdate)
-        finally:
-            self.block_list.blockSignals(blocked)
-        if rows:
-            self._load_properties(min(rows))
-        self._selection_changed()
-        if self._style_brush_btn.isChecked() and rows:
-            self.paste_style(sorted(rows))
+        targets = sorted({int(index) for index in indices if 0 <= int(index) < len(self.items)})
+        if not targets:
+            return
+        if self._style_brush_btn.isChecked():
+            self._set_current_block(targets[0])
+            self.paste_style(targets)
+            return
+        self._set_current_block(targets[0])
 
     def _note_style_change(self, keys):
         if self._loading or self._loaded_row < 0:
             return
         if not self._pending_style_keys:
-            self._pending_style_rows = self.selected_blocks()
+            self._pending_style_rows = [self._loaded_row]
         self._pending_style_keys.update(keys)
 
     def _note_style_control_changed(self, *_args):
         self._note_style_change(self._style_control_fields.get(self.sender(), ()))
+
+    def enabled_format_groups(self):
+        if not hasattr(self, '_format_option_checks'):
+            return {group_id for group_id, _label, _keys in FORMAT_PAINTER_GROUPS}
+        return {
+            group_id for group_id, checkbox in self._format_option_checks.items()
+            if checkbox.isChecked()
+        }
+
+    def _selected_format_patch(self):
+        return filter_lettering_style(self._style_clipboard, self.enabled_format_groups())
+
+    def _save_format_painter_options(self):
+        selected = [
+            group_id for group_id, _label, _keys in FORMAT_PAINTER_GROUPS
+            if self._format_option_checks[group_id].isChecked()
+        ]
+        QSettings().setValue(self.FORMAT_PAINTER_SETTINGS_KEY, json.dumps(selected))
+
+    def _refresh_format_source_label(self):
+        if not hasattr(self, '_format_source_label'):
+            return
+        if self._style_clipboard is None:
+            self._format_source_label.setText(tr('未取样'))
+        elif self._style_source_row is not None and 0 <= self._style_source_row < len(self.items):
+            self._format_source_label.setText(tr('来源：气泡 #{_0}', _0=f'{self._style_source_row + 1:02d}'))
+        else:
+            self._format_source_label.setText(tr('来源：已取样样式'))
+
+    def _toggle_format_painter_panel(self, expanded):
+        if hasattr(self, '_format_painter_panel'):
+            self._format_painter_panel.setVisible(bool(expanded))
+            if expanded:
+                self._refresh_format_source_label()
+                self._update_repair_controls()
+
+    def _sample_current_style(self):
+        if not 0 <= self._loaded_row < len(self.items) or self.items[self._loaded_row].get('restore_original'):
+            return False
+        self._store_properties()
+        style = lettering_style(self.items[self._loaded_row])
+        if not style.get('font_size') and self._size_spin.value() > 0:
+            style['font_size'] = self._size_spin.value()
+        self._style_clipboard = style
+        self._style_source_row = self._loaded_row
+        self._style_brush_btn.setEnabled(True)
+        self._refresh_format_source_label()
+        return True
+
+    def _toggle_format_painter_action(self, checked):
+        if checked:
+            if not self._sample_current_style() and self._style_clipboard is None:
+                self._format_painter_action.blockSignals(True)
+                self._format_painter_action.setChecked(False)
+                self._format_painter_action.blockSignals(False)
+                self._status.setText(tr('请先选择一个可编辑的气泡框再启用格式刷。'))
+                return
+            self._style_brush_btn.setChecked(True)
+        else:
+            self._style_brush_btn.setChecked(False)
 
     def _stop_style_brush(self):
         self._style_brush_btn.setChecked(False)
         self.preview.cancel_region_drag()
 
     def _sync_style_brush_ui(self, enabled):
+        if enabled and self._style_clipboard is None and not self._sample_current_style():
+            self._style_brush_btn.blockSignals(True)
+            self._style_brush_btn.setChecked(False)
+            self._style_brush_btn.blockSignals(False)
+            self._brush_escape.setEnabled(False)
+            enabled = False
+        if hasattr(self, '_format_painter_action'):
+            self._format_painter_action.blockSignals(True)
+            self._format_painter_action.setChecked(enabled)
+            self._format_painter_action.blockSignals(False)
         self._brush_cancel_btn.setVisible(enabled)
         self._restore_bubble_btn.setVisible(not enabled)
         if enabled:
             self._select_canvas_tool(self._style_brush_btn)
+            if hasattr(self, '_format_options_btn'):
+                self._format_options_btn.setChecked(True)
+            self._status.setText(tr('格式刷已启用：点击或 Shift 框选目标气泡应用已勾选格式；Esc 退出。'))
+        elif hasattr(self, '_format_options_btn'):
+            self._format_options_btn.setChecked(False)
+        self._refresh_format_source_label()
         self._update_region_guide()
+        self._update_repair_controls()
 
     def _paste_selected_style(self):
-        return self.paste_style(self.selected_blocks() or [self._loaded_row])
+        return self.paste_style([self._loaded_row] if 0 <= self._loaded_row < len(self.items) else [])
 
-    def _brush_list_clicked(self, *_args):
+    def _brush_list_clicked(self, item=None):
         if self._style_brush_btn.isChecked():
-            self.paste_style()
+            row = self.block_list.row(item) if item is not None else self._loaded_row
+            if 0 <= row < len(self.items):
+                self.paste_style([row])
 
     def _remember_style_change(self, before):
         changed = {row: item for row, item in before.items()
@@ -3063,39 +3287,42 @@ class EditorPage(QWidget):
             self._style_history.append(changed)
             self._style_history = self._style_history[-20:]
             self._undo_style_btn.setEnabled(True)
+            if hasattr(self, '_format_undo_btn'):
+                self._format_undo_btn.setEnabled(True)
 
     def copy_style(self):
-        if not 0 <= self._loaded_row < len(self.items) or self.items[self._loaded_row].get('restore_original'):
+        if not self._sample_current_style():
             return False
-        self._store_properties()
-        self._style_clipboard = lettering_style(self.items[self._loaded_row])
-        self._style_brush_btn.setEnabled(True)
         self._style_brush_btn.setChecked(True)
-        self._status.setText(tr('已取样式，点击或框选目标气泡；Esc 退出样式刷。'))
+        self._status.setText(tr('格式刷已启用：点击或 Shift 框选目标气泡应用已勾选格式；Esc 退出。'))
         return True
 
     def paste_style(self, rows=None):
         if self._style_clipboard is None or self.page_io_busy or self._save_jobs.busy or self._repair_worker is not None or self._export_worker is not None:
             return False
+        patch = self._selected_format_patch()
+        if not patch:
+            self._status.setText(tr('请至少勾选一项要应用的格式。'))
+            return False
         self._store_properties()
-        rows = self.selected_blocks() if rows is None else rows
+        rows = ([self._loaded_row] if 0 <= self._loaded_row < len(self.items) else []) if rows is None else rows
         before = {row: deepcopy(self.items[row]) for row in rows if 0 <= row < len(self.items)}
         previous_styles = tuple(self._style_history)
         for row in before:
-            apply_lettering_style(self.items[row], self._style_clipboard)
+            apply_lettering_style(self.items[row], patch)
         self._remember_style_change(before)
         if not any(lettering_style(self.items[row]) != lettering_style(item) for row, item in before.items()):
             return False
         self._record_item_edit(before, previous_styles=previous_styles)
-        self._finish_style_edit()
+        self._finish_style_edit(rows=list(before))
         return True
 
-    def _finish_style_edit(self):
+    def _finish_style_edit(self, rows=None):
         self._edit_revision += 1
         self._dirty = self._preview_dirty = True
         self._row_dirty = False
         self._refresh_page_dirty_label()
-        for row in self.selected_blocks():
+        for row in (self.selected_blocks() if rows is None else rows):
             self._refresh_block_item(row)
         if self._loaded_row >= 0:
             self._load_properties(self._loaded_row)
@@ -3118,8 +3345,10 @@ class EditorPage(QWidget):
                     self.items[row].pop(key, None)
             self._refresh_block_item(row)
         self._record_item_edit(current, previous_styles=previous_styles)
-        self._finish_style_edit()
+        self._finish_style_edit(rows=list(before))
         self._undo_style_btn.setEnabled(bool(self._style_history))
+        if hasattr(self, '_format_undo_btn'):
+            self._format_undo_btn.setEnabled(bool(self._style_history))
         return True
 
     def _jump_to_block(self, index):
@@ -3209,7 +3438,7 @@ class EditorPage(QWidget):
         self._dirty = True
         self._preview_dirty = True
         self._refresh_page_dirty_label()
-        self.block_list.setCurrentRow(index)
+        self._set_current_block(index)
         self._text_input.setFocus()
         self._status.setText(tr('已添加气泡框 {_0}，请输入译文。', _0=index + 1))
 
@@ -3243,12 +3472,6 @@ class EditorPage(QWidget):
                     text_rotation=self._text_rotation.value(),
                     outline_width=None if self._outline_width.value() < 0 else self._outline_width.value())
         if keys:
-            old_style, new_style = lettering_style(before[self._loaded_row]), lettering_style(item)
-            patch = {key: new_style[key] for key in keys if old_style[key] != new_style[key]}
-            for row in rows:
-                if row != self._loaded_row:
-                    apply_lettering_style(self.items[row], patch)
-                    self._refresh_block_item(row)
             self._remember_style_change(before)
         self._pending_style_keys.clear()
         self._pending_style_rows = []
@@ -3298,7 +3521,7 @@ class EditorPage(QWidget):
         box = self._mask_box(item)
         self._mask_width.setValue(box[2] - box[0])
         self._mask_height.setValue(box[3] - box[1])
-        self._update_region_guide()
+        self._update_region_guide(pulse=True)
         self._update_advanced_style_badge()
         self._set_editable(True)
         if self._text_dialog is not None and self._text_dialog.isVisible():
@@ -3415,7 +3638,8 @@ class EditorPage(QWidget):
         self.preview.set_retouch_tools(text=ready and self._text_tool.isChecked(),
                                       brush_diameter=self._brush_diameter if drawing else 0,
                                       wand=ready and self._wand_tool.isChecked(),
-                                      lasso=ready and self._lasso_tool.isChecked())
+                                      lasso=ready and self._lasso_tool.isChecked(),
+                                      style_brush=ready and self._style_brush_btn.isChecked())
         self._sync_freehand_ink()
         self._favorite_fonts.set_apply_enabled(ready and self._style_combo.isEnabled())
         self._add_bubble_btn.setEnabled(ready)
@@ -3460,7 +3684,16 @@ class EditorPage(QWidget):
         ):
             target.setToolTip(fill_tip or default_tip)
         selected = 0 <= self._loaded_row < len(self.items)
-        self._retranslate_btn.setEnabled(ready and selected and not self.items[self._loaded_row].get('restore_original'))
+        can_sample = ready and selected and not self.items[self._loaded_row].get('restore_original')
+        if hasattr(self, '_format_painter_action'):
+            self._format_painter_action.setEnabled(ready and (can_sample or self._style_clipboard is not None))
+        if hasattr(self, '_format_options_btn'):
+            self._format_options_btn.setEnabled(ready)
+        if hasattr(self, '_format_resample_btn'):
+            self._format_resample_btn.setEnabled(can_sample)
+        if hasattr(self, '_format_undo_btn'):
+            self._format_undo_btn.setEnabled(ready and bool(self._style_history))
+        self._retranslate_btn.setEnabled(can_sample)
         self._restore_bubble_btn.setEnabled(ready and selected)
         self._restore_bubble_btn.setText(tr('恢复处理结果') if selected and self.items[self._loaded_row].get('restore_original') else tr('还原此气泡'))
         self._bubble_menu_btn.setEnabled(ready and selected)
@@ -3788,6 +4021,7 @@ class EditorPage(QWidget):
             PageEdit(pixels=(box, self._cleaned_image.crop(box)),
                      repairs=RepairHistoryEdit(add_applied=(entry,), remove_redo=len(previous_redo))))
         self._layer_cache.clear()
+        self._full_render_needed = True
         self._dirty = self._preview_dirty = True
         self._refresh_page_dirty_label()
         self._update_repair_controls()
@@ -3854,6 +4088,7 @@ class EditorPage(QWidget):
         destination.append(entry)
         self._cleaned_image.paste(pixels, box)
         self._layer_cache.clear()
+        self._full_render_needed = True
         self._dirty = redo or was_dirty or revision != self._edit_revision
         if redo:
             before = RepairHistoryEdit(remove_applied=1, add_redo=(previous,))
@@ -3874,7 +4109,9 @@ class EditorPage(QWidget):
         item = self._page_items.get(str(self.output_path))
         if item is not None:
             label = item.data(Qt.UserRole + 1)
-            item.setText(tr('● 未保存\n{_0}', _0=label) if self._dirty else label)
+            text = tr('● 未保存\n{_0}', _0=label) if self._dirty else label
+            if item.text() != text:
+                item.setText(text)
 
     @staticmethod
     def _draw_lettering(image, item, typesetter, box, size):
@@ -3897,7 +4134,7 @@ class EditorPage(QWidget):
         image = self._cleaned_image
         prior = getattr(self, '_render_layers', {})
         signatures, layers, changed = {}, [], []
-        full = self._rendered is None or not self._layer_cache
+        full = self._rendered is None or self._full_render_needed or (not self._layer_cache and bool(prior))
         mode = (self._effective_watermark_enabled(),
                 tuple((i, bool(item.get('restore_original'))) for i, item in enumerate(self.items)))
         # Restored-region protection depends on neighboring bubble geometry as well as glyph bounds.
@@ -3950,9 +4187,10 @@ class EditorPage(QWidget):
         self._rendered = image
         self._render_layers, self._render_mode = signatures, mode
         self._last_render_regions = regions
+        self._full_render_needed = False
         if full or self.preview._original.isNull():
             from PIL.ImageQt import ImageQt
-            self.preview.set_pixmap(QPixmap.fromImage(ImageQt(image)))
+            self.preview.set_pixmap(QPixmap.fromImage(ImageQt(image)), animate=False)
         else:
             self.preview.update_regions(image, regions)
         if 0 <= self._loaded_row < len(self.items):

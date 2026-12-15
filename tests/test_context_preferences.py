@@ -79,10 +79,11 @@ class ContextPreferencesTests(unittest.TestCase):
                     window.resize(820, 480)
                     window.show()
                     window._pref_toggle.setChecked(True)
+                    window._section_advanced.set_expanded(True)
                     QTest.qWait(100)
-                    window._pref_container.ensureWidgetVisible(window._resume_enabled, 0, 0)
-                    QTest.qWait(50)
                     for checkbox in (window._retain_translation_context, window._resume_enabled):
+                        window._pref_container.ensureWidgetVisible(checkbox, 0, 4)
+                        QTest.qWait(20)
                         for point in (checkbox.rect().topLeft(), checkbox.rect().bottomRight()):
                             parent = checkbox.parentWidget()
                             while parent is not None:
@@ -92,7 +93,7 @@ class ContextPreferencesTests(unittest.TestCase):
                 finally:
                     destroy_widget(window)
 
-    def test_preferences_opened_before_show_use_final_layout_height(self):
+    def test_inspector_opened_before_show_persists_across_restarts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with patch.object(config, 'CONFIG_PATH', root / 'config.yaml'), \
@@ -103,9 +104,9 @@ class ContextPreferencesTests(unittest.TestCase):
                     first.resize(820, 480)
                     first._pref_toggle.setChecked(False)
                     first._pref_toggle.setChecked(True)
-                    self.assertFalse(first._pref_container.isHidden())
-                    self.assertIsNone(first._pref_animation)
-                    self.assertEqual(first._pref_toggle.arrowType(), Qt.DownArrow)
+                    self.assertTrue(first._pref_toggle.isChecked())
+                    self.assertFalse(first._settings_panel.isHidden())
+                    self.assertTrue(first._inspector_user_choice)
                     first._ui_settings.sync()
                 finally:
                     destroy_widget(first)
@@ -116,73 +117,50 @@ class ContextPreferencesTests(unittest.TestCase):
                     restored.resize(1440, 900)
                     restored.show()
                     self.app.processEvents()
+                    self.assertTrue(restored._settings_panel.isVisible())
                     self.assertTrue(restored._pref_container.isVisible())
-                    self.assertIsNone(restored._pref_animation)
-                    self.assertEqual(restored._pref_columns.direction(), QHBoxLayout.LeftToRight)
-                    self.assertEqual(restored._pref_container.maximumHeight(), restored._pref_target_height())
                 finally:
                     destroy_widget(restored)
 
-    def test_preferences_reversal_resize_and_bar_geometry_stay_stable(self):
+    def test_inspector_toggle_and_resize_keep_widgets_within_viewport(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with patch.object(config, 'CONFIG_PATH', root / 'config.yaml'), \
                     patch.object(config, 'PROJECT_ROOT', root), \
-                    patch.object(MainWindow, '_start_warmup'), \
-                    patch.object(main_window, 'reduced_motion', return_value=False):
+                    patch.object(MainWindow, '_start_warmup'):
                 window = MainWindow()
                 try:
                     window.resize(1280, 800)
                     window._pref_toggle.setChecked(False)
                     window.show()
                     self.app.processEvents()
+                    self.assertFalse(window._settings_panel.isVisible())
 
-                    bar_heights = []
-                    src_heights = []
                     window._pref_toggle.setChecked(True)
-                    opening = window._pref_animation
-                    self.assertIsNotNone(opening)
-                    self.assertEqual(window._pref_columns.direction(), QHBoxLayout.LeftToRight)
-                    for step in range(1, 5):
-                        opening.setCurrentTime((opening.duration() * step) // 4)
+                    window._section_advanced.set_expanded(True)
+                    self.app.processEvents()
+                    self.assertTrue(window._settings_panel.isVisible())
+                    self.assertTrue(window._pref_container.isVisible())
+
+                    for width, height in ((1280, 800), (1024, 760), (820, 480)):
+                        window.resize(width, height)
+                        QTest.qWait(20)
                         self.app.processEvents()
-                        bar_heights.append(window._control_bar.height())
-                        src_heights.append(window._source_language.height())
-                    self.assertTrue(all(h >= 34 for h in bar_heights), bar_heights)
-                    self.assertTrue(all(h >= 34 for h in src_heights), src_heights)
+                        for widget in (window._source_language, window._resume_enabled, window._names_input):
+                            window._pref_container.ensureWidgetVisible(widget, 0, 8)
+                            self.app.processEvents()
+                            vp_rect = window._pref_container.viewport().rect()
+                            box = QRect(
+                                widget.mapTo(window._pref_container.viewport(), widget.rect().topLeft()),
+                                widget.size(),
+                            )
+                            self.assertTrue(vp_rect.contains(box), (width, height, widget.objectName(), box, vp_rect))
 
-                    # Finish at 1280x800 and confirm bottom rows fit without clipping.
-                    QTest.qWait(320)
-                    self.app.processEvents()
-                    vp_rect = window._pref_container.viewport().rect()
-                    for widget in (window._resume_enabled, window._names_input):
-                        box = QRect(
-                            widget.mapTo(window._pref_container.viewport(), widget.rect().topLeft()),
-                            widget.size(),
-                        )
-                        self.assertTrue(vp_rect.contains(box), (widget.objectName(), box, vp_rect))
-
-                    # Test rapid reversal and mid-animation resize.
                     window._pref_toggle.setChecked(False)
-                    closing = window._pref_animation
-                    self.assertIsNotNone(closing)
-                    closing.setCurrentTime(closing.duration() // 2)
-
+                    self.app.processEvents()
+                    self.assertFalse(window._settings_panel.isVisible())
                     window._pref_toggle.setChecked(True)
-                    reopened = window._pref_animation
-                    self.assertIsNotNone(reopened)
-                    window._finish_preferences_animation(False, closing)
-                    self.assertIs(window._pref_animation, reopened)
-                    self.assertTrue(window._pref_container.isVisible())
-
-                    window.resize(1024, 760)
                     self.app.processEvents()
-                    self.assertIs(window._pref_animation, reopened)
-                    self.assertTrue(window._pref_container.widgetResizable())
-                    reopened.setCurrentTime(reopened.duration())
-                    self.app.processEvents()
-                    self.assertIsNone(window._pref_animation)
-                    self.assertTrue(window._pref_container.isVisible())
-                    self.assertEqual(window._pref_container.maximumHeight(), window._pref_target_height())
+                    self.assertTrue(window._settings_panel.isVisible())
                 finally:
                     destroy_widget(window)

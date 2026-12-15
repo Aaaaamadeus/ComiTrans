@@ -107,6 +107,8 @@ class BatchWorker(QThread):
             self._config['resume_enabled'] = True
         self._pipeline = pipeline
         self._stop = False
+        self._pause_event = threading.Event()
+        self._pause_event.set()
         self._fatal_error = ""
         self._fatal_lock = threading.Lock()
         self._current_index = 0
@@ -124,6 +126,20 @@ class BatchWorker(QThread):
 
     def stop(self) -> None:
         self._stop = True
+        self._pause_event.set()
+
+    def pause(self) -> None:
+        self._pause_event.clear()
+
+    def resume(self) -> None:
+        self._pause_event.set()
+
+    def is_paused(self) -> bool:
+        return not self._pause_event.is_set()
+
+    def _wait_if_paused(self) -> None:
+        while not self._pause_event.is_set() and not self._is_stopped():
+            self._pause_event.wait(0.1)
 
     def _is_stopped(self) -> bool:
         return self._stop or bool(self._fatal_error)
@@ -251,6 +267,8 @@ class BatchWorker(QThread):
                 multimodal_font_probe=(self._config.get("multimodal_font_probe", False)
                                        and not self._config.get('translation_font_active', False)),
                 disable_thinking=self._config.get("disable_thinking", True),
+                thinking_level=self._config.get("thinking_level"),
+                temperature=self._config.get("temperature"),
                 font_probe_samples=self._config.get("font_probe_samples", 3),
                 watermark_enabled=bool(self._config.get("watermark_enabled", True)),
                 signature_enabled=bool(self._config.get("signature_enabled", False)),
@@ -419,6 +437,7 @@ class BatchWorker(QThread):
                                 tr('{_0}: 已取消', _0=self._page_label(page)))
 
     def _prepare_page(self, page):
+        self._wait_if_paused()
         if page.resumed:
             return {'ocr_texts': [], 'context_replay': True}
         if self._is_stopped() or page.document.error:
@@ -444,6 +463,7 @@ class BatchWorker(QThread):
         return None
 
     def _translate_and_cache(self, page, prepared):
+        self._wait_if_paused()
         self._stage_context.page = page
         self._stage_context.blank = not any(text.strip() for text in prepared['ocr_texts'])
         try:
@@ -515,6 +535,7 @@ class BatchWorker(QThread):
         return repaired
 
     def _finish_page(self, page, prepared, translations):
+        self._wait_if_paused()
         self._stage_context.page = page
         self._stage_context.blank = not any(text.strip() for text in prepared['ocr_texts'])
         label = self._page_label(page)

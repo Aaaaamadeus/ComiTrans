@@ -6,12 +6,13 @@ import cv2
 
 from .chinese import ChineseConversionError, normalize_target_language, target_language_name
 from .errors import TaskCancelledError, TranslationError
+from .model_options import (
+    THINKING_DISABLED, normalize_temperature, normalize_thinking_level, thinking_request_plan,
+)
 from .translation_format import (
     TranslationFormatError, parse_translation_response, response_format,
     unsupported_option, validate_translations,
 )
-
-THINKING_DISABLED = {"thinking": {"type": "disabled"}}
 
 
 class TranslationClient:
@@ -135,7 +136,28 @@ class TranslationClient:
             last_content = ""
             last_finish_reason = ""
             send_max_tokens = True
-            send_thinking_disabled = bool(getattr(self.settings, "disable_thinking", True))
+            option_rejected = getattr(self.capabilities, 'option_rejected', None)
+            mark_option_rejected = getattr(self.capabilities, 'mark_option_rejected', None)
+            is_rejected = (
+                (lambda option_key: option_rejected(API_BASE_URL, self.settings.translation_model, option_key))
+                if callable(option_rejected) else (lambda _option_key: False)
+            )
+            remember_rejected = (
+                (lambda option_key: mark_option_rejected(API_BASE_URL, self.settings.translation_model, option_key))
+                if callable(mark_option_rejected) else (lambda _option_key: None)
+            )
+            thinking_level = normalize_thinking_level(
+                getattr(self.settings, "thinking_level", None),
+                disable_thinking=getattr(self.settings, "disable_thinking", True),
+            )
+            temperature = normalize_temperature(getattr(self.settings, "temperature", None))
+            temp_cache_key = ('temperature', thinking_level, temperature)
+            send_temperature = temperature is not None and not is_rejected(temp_cache_key)
+            thinking_plan = [
+                step for step in thinking_request_plan(thinking_level, API_BASE_URL)
+                if not is_rejected(('thinking', thinking_level, step[0]))
+            ]
+            thinking_index = 0
             format_mode = self.capabilities.mode(API_BASE_URL, self.settings.translation_model)
             format_problem = ''
 
@@ -169,8 +191,8 @@ class TranslationClient:
                 response = None
                 last_error = None
                 # Each failed negotiation removes one unsupported option.
-                # Two format downgrades + image/tokens/thinking + one success.
-                for _request_attempt in range(6):
+                # Two format downgrades + image/tokens/temperature/thinking steps + one success.
+                for _request_attempt in range(9):
                     self.check_cancelled()
                     content_parts = [{"type": "text", "text": user_prompt}]
                     if use_image:
@@ -193,8 +215,14 @@ class TranslationClient:
                         )
                         if send_max_tokens:
                             request_options["max_tokens"] = 8192
-                        if send_thinking_disabled:
-                            request_options["extra_body"] = dict(THINKING_DISABLED)
+                        if send_temperature:
+                            request_options["temperature"] = temperature
+                        if thinking_index < len(thinking_plan):
+                            kind, payload = thinking_plan[thinking_index]
+                            if kind == 'extra_body':
+                                request_options["extra_body"] = dict(payload)
+                            elif kind == 'reasoning_effort':
+                                request_options["reasoning_effort"] = payload
                         response = client.chat.completions.create(**request_options)
                         break
                     except Exception as exc:
@@ -213,10 +241,24 @@ class TranslationClient:
                             print("[WARNING] 当前接口不支持 max_tokens 参数，移除该参数后重试...")
                             send_max_tokens = False
                             continue
-                        if send_thinking_disabled and unsupported_option(exc, 'thinking', 'extra_body'):
-                            print("[WARNING] 当前接口不支持关闭思考的参数，移除后重试...")
-                            send_thinking_disabled = False
+                        if send_temperature and unsupported_option(exc, 'temperature'):
+                            print("[WARNING] 当前接口或模型不支持所请求的 temperature 参数，移除后重试...")
+                            remember_rejected(temp_cache_key)
+                            send_temperature = False
                             continue
+                        if thinking_index < len(thinking_plan):
+                            kind, _payload = thinking_plan[thinking_index]
+                            if kind == 'extra_body' and unsupported_option(exc, 'thinking', 'extra_body'):
+                                print("[WARNING] 当前接口不支持思考参数（thinking/extra_body），尝试回退或移除后重试...")
+                                remember_rejected(('thinking', thinking_level, kind))
+                                thinking_index += 1
+                                continue
+                            if kind == 'reasoning_effort' and unsupported_option(
+                                    exc, 'reasoning_effort', 'reasoning', 'effort', 'thinking'):
+                                print("[WARNING] 当前接口不支持思考参数（reasoning_effort），尝试回退或移除后重试...")
+                                remember_rejected(('thinking', thinking_level, kind))
+                                thinking_index += 1
+                                continue
                         raise
                 if response is None:
                     raise last_error

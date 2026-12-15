@@ -9,41 +9,40 @@ import hashlib
 import uuid
 
 from PySide6.QtCore import (
-    QEasingCurve,
-    QPropertyAnimation,
-    QSize,
-    Qt,
+    QElapsedTimer,
+    QRectF,
     QSettings,
     QSignalBlocker,
-    QElapsedTimer,
-    QTimer,
+    QSize,
+    Qt,
     QThread,
+    QTimer,
     QUrl,
-    QVariantAnimation,
 )
 from PySide6.QtGui import (
+    QColor,
     QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
+    QFontMetrics,
     QIcon,
     QImageReader,
+    QPainter,
+    QPen,
     QPixmap,
-    QFontMetrics,
 )
+from shiboken6 import isValid
 from PySide6.QtWidgets import (
-    QApplication,
-    QSizePolicy,
-    QStackedWidget,
     QAbstractItemView,
-    QComboBox,
+    QApplication,
+    QButtonGroup,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QGridLayout,
     QLabel,
-    QLineEdit,
     QLayout,
     QListWidget,
     QListWidgetItem,
@@ -51,15 +50,17 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
-    QScrollArea,
+    QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
-from shiboken6 import isValid
 
 from comic_translate_core.pipeline_settings import apply_runtime_settings
 from .. import config as app_config
@@ -70,20 +71,22 @@ from comic_translate_core.languages import SOURCE_LANGUAGES, validate_ocr_config
 from comic_translate_core.chinese import TARGET_LANGUAGES, target_language_name
 from comic_translate_core.layout_options import VERTICAL_ALIGNMENTS
 from ..diagnostics import Diagnostics
-from ..pdf_utils import render_pdf_preview
+from ..pdf_utils import _open_pdf, render_pdf_preview
 from ..cbz import PROJECT_EXTS, render_cbz_preview
 from ..pdf_project import project_link_path
 from ..worker import BatchWorker
 from .api_config_page import ApiConfigPage
+from .color_picker import TextColorPicker
 from .editor_page import EditorPage
 from .error_log_page import ErrorLogPage
-from .step_panel import StepPanel
-from .theme import apply_theme, brand_font, refresh_style, set_themed_icon
+from .font_picker import TranslationFontPicker
+from .halftone import COMPACT_BREAKPOINT, draw_tone
+from .inspector_widgets import CollapsibleSection, ElidedPathLineEdit
+from .log_panel import LogPanel
+from .manga_components import PanelHeading, StageFocus
 from .motion import (
-    STANDARD,
     SlidingNavUnderline,
     StatusShimmerOverlay,
-    fade_in,
     install_list_motion,
     install_stack_motion,
     install_tab_motion,
@@ -93,18 +96,77 @@ from .motion import (
     set_pulse,
     set_reduced_motion,
 )
-from .window_chrome import apply_window_chrome, watch_window_chrome
 from .preview import ImagePreview
-from .log_panel import LogPanel
-from .font_picker import TranslationFontPicker
-from .color_picker import TextColorPicker
-from .manga_components import PanelHeading, StageFocus
-from .step_panel import STAGE_LABELS, STAGE_ORDER
-from .star_prompt import StarPrompt, STAR_PROMPT_PROBABILITY
+from .star_prompt import STAR_PROMPT_PROBABILITY, StarPrompt
+from .step_panel import STAGE_LABELS, STAGE_ORDER, StepPanel
+from .theme import apply_theme, brand_font, color, refresh_style, set_themed_icon, theme_changed
+from .window_chrome import apply_window_chrome, watch_window_chrome
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 DOCUMENT_EXTS = IMAGE_EXTS | PROJECT_EXTS
+
+
+class BrandTopBar(QFrame):
+    """Top bar with subtle halftone accent restricted strictly near the left brand logo."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.width() < 320 or self.height() < 24:
+            return
+        painter = QPainter(self)
+        tone_w = min(132, max(64, int(self.width() * 0.10)))
+        draw_tone(
+            painter,
+            QRectF(0, 0, tone_w, self.height() - 1),
+            compact=self.width() < COMPACT_BREAKPOINT,
+            profile='quiet',
+            direction='left',
+        )
+        painter.end()
+
+
+def _sanitize_warmup_message(message: str) -> str:
+    """Map raw warmup log lines to clean status text without leaking internal paths."""
+    lower = message.lower()
+    if 'comic text detector' in lower or 'detector' in lower or '检测' in message:
+        return tr('正在加载文字检测模型…')
+    if 'lama' in lower or '修补' in message or '修复' in message:
+        return tr('正在加载背景修复模型…')
+    if 'ocr' in lower or 'baberu' in lower or 'charspot' in lower or '识别' in message:
+        return tr('正在加载文字识别模型…')
+    if '嵌字' in message or 'typeset' in lower:
+        return tr('正在初始化嵌字引擎…')
+    if '管线' in message or '预热' in message or '实例化' in message or '导入' in message:
+        return tr('正在初始化本地模型…')
+    if any(marker in message for marker in (':\\', ':/', '_internal', '.onnx', '.pt', '.pth')) or '/' in message:
+        return tr('正在加载本地模型…')
+    return tr(message)
+
+
+def _count_file_pages(path: Path) -> int:
+    if path.suffix.lower() != '.pdf':
+        return 1
+    try:
+        doc = _open_pdf(path)
+    except Exception:
+        return 1
+    try:
+        return max(1, doc.pageCount())
+    finally:
+        doc.close()
+
+
+def _spinner_icon(angle_deg: int) -> QIcon:
+    pix = QPixmap(16, 16)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color('disabled')), 2.0, Qt.SolidLine, Qt.RoundCap)
+    painter.setPen(pen)
+    painter.drawArc(QRectF(2.5, 2.5, 11.0, 11.0), -angle_deg * 16, 250 * 16)
+    painter.end()
+    return QIcon(pix)
 
 
 class MainWindow(QMainWindow):
@@ -117,13 +179,32 @@ class MainWindow(QMainWindow):
         self._opening_all_results = False
         self._pref_animating = False
         self._pref_animation = None
+        self._inspector_user_choice = None
+        self._inspector_narrow_override = False
         self._stop_requested = False
+        self._trial_mode = False
+        self._completed_flash = False
+        self._unread_log_errors = 0
+        self._page_done_count = 0
+        self._page_total_count = 0
+        self._spinner_angle = 0
         self._active_task_id = None
         self._warmup_task_id = None
         self._task_clock = QElapsedTimer()
         self._elapsed_timer = QTimer(self)
         self._elapsed_timer.setInterval(1000)
         self._elapsed_timer.timeout.connect(self._update_elapsed)
+        self._spinner_timer = QTimer(self)
+        self._spinner_timer.setInterval(110)
+        self._spinner_timer.timeout.connect(self._step_start_spinner)
+        self._complete_flash_timer = QTimer(self)
+        self._complete_flash_timer.setSingleShot(True)
+        self._complete_flash_timer.setInterval(2400)
+        self._complete_flash_timer.timeout.connect(self._clear_complete_flash)
+        self._nav_sync_timer = QTimer(self)
+        self._nav_sync_timer.setSingleShot(True)
+        self._nav_sync_timer.setInterval(0)
+        self._nav_sync_timer.timeout.connect(self._sync_nav_underline)
         self._warmup_timer = QTimer(self)
         self._warmup_timer.setSingleShot(True)
         self._warmup_timer.setTimerType(Qt.CoarseTimer)
@@ -167,21 +248,21 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(820, 480)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        top_bar = QFrame()
+        top_bar = BrandTopBar()
         top_bar.setObjectName("topBar")
         header = QHBoxLayout(top_bar)
         self._header_layout = header
-        header.setContentsMargins(20, 10, 20, 10)
+        header.setContentsMargins(20, 8, 20, 8)
         header.setSpacing(8)
         title = QLabel('ComiTrans')
         title.setObjectName("brandTitle")
         self._brand_title = title
-        title.setFont(brand_font(40))
+        title.setFont(brand_font(38))
         title.setContentsMargins(0, 0, 12, 0)
         header.addWidget(title)
         header.addSpacing(8)
-        self._nav_auto = QPushButton(tr('01  自动处理'))
-        self._nav_editor = QPushButton(tr('02  嵌字精修'))
+        self._nav_auto = QPushButton(tr('自动处理'))
+        self._nav_editor = QPushButton(tr('嵌字精修'))
         for button in (self._nav_auto, self._nav_editor):
             button.setCheckable(True)
             button.setProperty("role", "nav")
@@ -196,7 +277,7 @@ class MainWindow(QMainWindow):
         self.status_pill = QFrame()
         self.status_pill.setObjectName('statusPill')
         self.status_pill.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self.status_pill.setMinimumWidth(96)
+        self.status_pill.setMinimumWidth(88)
         self.status_pill.setMaximumWidth(190)
         self._status_shimmer = StatusShimmerOverlay(self.status_pill)
         pill_layout = QHBoxLayout(self.status_pill)
@@ -213,30 +294,34 @@ class MainWindow(QMainWindow):
         self.status_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         pill_layout.addWidget(self.status_label)
         header.addWidget(self.status_pill)
-        self._stop_btn = QPushButton(tr('□ 停止任务'))
-        self._stop_btn.setToolTip(tr('请求停止，等待后台安全收尾'))
-        header.addWidget(self._stop_btn)
         self._settings_btn = QPushButton(tr('设置'))
         self._logs_btn = QPushButton(tr('诊断'))
         self._output_btn = QPushButton(tr('输出目录'))
-        self._issue_btn = QPushButton(tr('反馈'))
-        for button, tooltip in ((self._settings_btn, tr('翻译服务、OCR、模型与默认输出')), (self._logs_btn, tr('日志文件与 AI 诊断')), (self._output_btn, tr('打开输出目录')), (self._issue_btn, tr('打开反馈页面'))):
-            button.setProperty("role", "utility" if button in (self._settings_btn, self._logs_btn) else "quiet")
+        for button, tooltip in (
+            (self._settings_btn, tr('翻译服务、OCR、模型与默认输出')),
+            (self._logs_btn, tr('日志文件与 AI 诊断')),
+            (self._output_btn, tr('打开输出目录')),
+        ):
+            button.setProperty("role", "quiet")
             button.setProperty("compact", True)
-            button.setToolTip(tr(tooltip))
-            button.setAccessibleName(tr(tooltip))
+            button.setToolTip(tooltip)
+            button.setAccessibleName(tooltip)
             header.addWidget(button)
         self._settings_btn.setCheckable(True)
         self._logs_btn.setCheckable(True)
         self._more_btn = QToolButton()
-        self._more_btn.setText(tr('更多'))
+        self._more_btn.setObjectName("moreBtn")
+        self._more_btn.setText('⋯')
+        self._more_btn.setToolTip(tr('更多操作'))
+        self._more_btn.setAccessibleName(tr('更多操作'))
         self._more_btn.setProperty("role", "quiet")
+        self._more_btn.setProperty("compact", True)
         self._more_btn.setPopupMode(QToolButton.InstantPopup)
         more_menu = QMenu(self._more_btn)
-        more_menu.addAction(tr('设置'), self._show_api_config)
-        more_menu.addAction(tr('诊断'), self._show_error_log)
-        more_menu.addAction(tr('打开输出目录'), self._open_output_dir)
-        more_menu.addAction(tr('反馈问题'), self._open_issue)
+        self._more_settings_action = more_menu.addAction(tr('设置'), self._show_api_config)
+        self._more_logs_action = more_menu.addAction(tr('诊断'), self._show_error_log)
+        self._more_output_action = more_menu.addAction(tr('打开输出目录'), self._open_output_dir)
+        self._more_issue_action = more_menu.addAction(tr('反馈问题'), self._open_issue)
         self._more_btn.setMenu(more_menu)
         header.addWidget(self._more_btn)
         root.addWidget(top_bar)
@@ -246,14 +331,33 @@ class MainWindow(QMainWindow):
         auto_layout.setContentsMargins(0, 0, 0, 0)
         auto_layout.setSpacing(0)
         self.queue_splitter = QSplitter(Qt.Horizontal)
-        self.queue_splitter.setHandleWidth(8)
+        self.queue_splitter.setHandleWidth(4)
         self.queue_splitter.setChildrenCollapsible(False)
         self.queue_splitter.addWidget(self._build_file_panel())
         self.queue_splitter.addWidget(self._build_work_panel())
+        self.queue_splitter.addWidget(self._build_settings_panel())
         self.queue_splitter.setStretchFactor(0, 0)
         self.queue_splitter.setStretchFactor(1, 1)
-        self.queue_splitter.setSizes([256, 1136])
-        auto_layout.addWidget(self.queue_splitter, 1)
+        self.queue_splitter.setStretchFactor(2, 0)
+        self.queue_splitter.setSizes([240, 864, 336])
+
+        self._log_panel = LogPanel(self.diagnostics.log_path)
+        self.log_view = self._log_panel.view
+        self._log_panel.collapse_requested.connect(lambda: self._log_toggle.setChecked(False))
+
+        self.work_splitter = QSplitter(Qt.Vertical)
+        self.work_splitter.setHandleWidth(6)
+        self.work_splitter.setChildrenCollapsible(False)
+        self.work_splitter.addWidget(self.queue_splitter)
+        self.work_splitter.addWidget(self._log_panel)
+        self.work_splitter.setStretchFactor(0, 1)
+        self.work_splitter.setStretchFactor(1, 0)
+        self.work_splitter.setSizes([640, 200])
+        auto_layout.addWidget(self.work_splitter, 1)
+
+        self._bottom_bar = self._build_bottom_bar()
+        self._refresh_terminology_summary()
+        auto_layout.addWidget(self._bottom_bar)
         self.tabs.addWidget(self.translate_tab)
         self.api_config_page = ApiConfigPage(self.config)
         self.api_config_page.save_requested.connect(self._save_api_config)
@@ -264,7 +368,6 @@ class MainWindow(QMainWindow):
         self.tabs.addWidget(self.editor_page)
         root.addWidget(self.tabs, 1)
         install_stack_motion(self.tabs)
-        self._apply_compact_layout()
         self._nav_auto.clicked.connect(lambda: self.tabs.setCurrentWidget(self.translate_tab))
         self._nav_editor.clicked.connect(lambda: self.tabs.setCurrentWidget(self.editor_page))
         self._nav_auto.setChecked(True)
@@ -275,43 +378,57 @@ class MainWindow(QMainWindow):
         self._settings_btn.clicked.connect(self._show_api_config)
         self._logs_btn.clicked.connect(self._show_error_log)
         self._output_btn.clicked.connect(self._open_output_dir)
-        self._issue_btn.clicked.connect(self._open_issue)
-        self._start_btn.clicked.connect(self._start_translation)
+        self._start_btn.clicked.connect(self._on_start_btn_clicked)
+        self._trial_btn.clicked.connect(self._start_trial_translation)
         self._stop_btn.clicked.connect(self._stop_translation)
-        for key, splitter in (("queue", self.queue_splitter), ("previewLog", self.work_splitter)):
+
+        log_state = self._ui_settings.value("ui/logDrawerVisible", False, type=bool)
+        self._log_toggle.blockSignals(True)
+        self._log_toggle.setChecked(log_state)
+        self._log_toggle.blockSignals(False)
+        self._log_panel.setVisible(log_state)
+        self._update_log_toggle_text()
+
+        saved_inspector = self._ui_settings.value("ui/inspectorVisible")
+        if saved_inspector is None:
+            inspector_visible = self.width() >= 980
+        else:
+            inspector_visible = str(saved_inspector).lower() in ('1', 'true', 'yes')
+            self._inspector_user_choice = inspector_visible
+        self._pref_toggle.blockSignals(True)
+        self._pref_toggle.setChecked(inspector_visible)
+        self._pref_toggle.blockSignals(False)
+        self._settings_panel.setVisible(inspector_visible)
+        for key, splitter in (("queueColumns", self.queue_splitter), ("drawerLog", self.work_splitter)):
             state = self._ui_settings.value(f"ui/{key}")
             if state is not None:
                 splitter.restoreState(state)
-        self._log_toggle.setChecked(self._ui_settings.value("ui/logVisible", True, type=bool))
-        preferences_visible = self._ui_settings.value("ui/preferencesVisible", False, type=bool)
-        self._pref_toggle.blockSignals(True)
-        self._pref_toggle.setChecked(preferences_visible)
-        self._pref_toggle.blockSignals(False)
-        self._pref_toggle.setArrowType(Qt.DownArrow if preferences_visible else Qt.RightArrow)
-        self._pref_container.setVisible(preferences_visible)
         self._apply_compact_layout()
 
     def _build_file_panel(self) -> QWidget:
         group = QFrame()
         group.setObjectName("queuePanel")
         group.setMinimumWidth(200)
-        group.setMaximumWidth(320)
+        group.setMaximumWidth(300)
         layout = QVBoxLayout(group)
-        layout.setContentsMargins(16, 8, 16, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(8)
         self._queue_layout = layout
-        heading = PanelHeading("01", tr('漫画队列'), sidebar=True)
-        layout.addWidget(heading)
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(6)
+        heading = PanelHeading("", tr('漫画队列'), sidebar=True)
+        head_row.addWidget(heading, 1)
         self._file_count_label = QLabel(tr('0 个文件'))
-        self._file_selection_label = QLabel(tr('支持图片、PDF 与 CBZ'))
-        self._file_selection_label.setProperty("muted", True)
-        layout.addWidget(self._file_count_label)
-        layout.addWidget(self._file_selection_label)
+        self._file_count_label.setProperty("muted", True)
+        head_row.addWidget(self._file_count_label, 0, Qt.AlignVCenter)
+        layout.addLayout(head_row)
         self._drop_zone = QFrame()
         self._drop_zone.setObjectName("dropZone")
         self._drop_zone.setProperty("dragActive", False)
         drop = QVBoxLayout(self._drop_zone)
-        drop.setContentsMargins(8, 12, 8, 12)
+        drop.setContentsMargins(8, 10, 8, 10)
+        drop.setSpacing(6)
         label = QLabel(tr('拖入漫画或文件夹'))
         self._drop_title = label
         label.setObjectName("dropTitle")
@@ -319,20 +436,24 @@ class MainWindow(QMainWindow):
         drop.addWidget(label)
         self._add_btn = QPushButton(tr('添加文件'))
         set_themed_icon(self._add_btn, 'plus')
-        self._add_btn.setProperty('role', 'chip')
+        self._add_btn.setProperty('role', 'secondary')
+        self._add_btn.setProperty('compact', True)
         self._folder_btn = QPushButton(tr('添加文件夹'))
         set_themed_icon(self._folder_btn, 'folder')
-        self._folder_btn.setProperty("role", "chip")
+        self._folder_btn.setProperty("role", "secondary")
+        self._folder_btn.setProperty("compact", True)
         drop.addWidget(self._add_btn)
         drop.addWidget(self._folder_btn)
         hint = QLabel('PNG / JPG / WEBP / BMP / PDF / CBZ')
         hint.setObjectName("dropHint")
+        hint.setAlignment(Qt.AlignCenter)
         hint.setWordWrap(True)
         self._drop_hint = hint
         drop.addWidget(hint)
         layout.addWidget(self._drop_zone)
+
         self.file_list = QListWidget()
-        self.file_list.setIconSize(QSize(48, 64))
+        self.file_list.setIconSize(QSize(44, 58))
         self.file_list.setWordWrap(True)
         self.file_list.setTextElideMode(Qt.ElideMiddle)
         self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -340,13 +461,15 @@ class MainWindow(QMainWindow):
         self.file_list.itemSelectionChanged.connect(self._on_file_selection)
         install_list_motion(self.file_list)
         layout.addWidget(self.file_list, 1)
+
         buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         self._remove_btn = QPushButton(tr('移除选中'))
         self._clear_btn = QPushButton(tr('清空'))
         for button in (self._remove_btn, self._clear_btn):
             button.setProperty("compact", True)
-            button.setProperty("role", "chip")
-            buttons.addWidget(button)
+            button.setProperty("role", "secondary")
+            buttons.addWidget(button, 1)
         layout.addLayout(buttons)
         self._remove_btn.clicked.connect(self._remove_selected)
         self._clear_btn.clicked.connect(self._clear_files)
@@ -355,69 +478,195 @@ class MainWindow(QMainWindow):
     def _build_work_panel(self) -> QWidget:
         group = QFrame()
         group.setObjectName("workPanel")
-        group.setMinimumWidth(580)
+        group.setMinimumWidth(260)
         layout = QVBoxLayout(group)
-        layout.setContentsMargins(24, 20, 24, 16)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(8)
         self._work_layout = layout
+
+        # Compatibility attributes preserved for status/i18n synchronization without duplicating UI chrome.
         self._elapsed_label = QLabel(tr('批量翻译 · 输出{_0}', _0=tr(target_language_name(self.config.get('target_language')))))
-        self._elapsed_label.setProperty("muted", True)
-        control_card = QFrame()
-        control_card.setObjectName("controlCard")
-        control_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self._control_card = control_card
-        control_layout = QVBoxLayout(control_card)
-        control_layout.setContentsMargins(0, 0, 0, 6)
-        control_layout.setSpacing(4)
-        self._control_bar = QWidget()
-        self._control_bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self._control_grid = QGridLayout(self._control_bar)
-        self._control_grid.setContentsMargins(0, 0, 0, 0)
-        self._control_grid.setHorizontalSpacing(10)
-        self._control_grid.setVerticalSpacing(4)
-        self._controls_mode = None
-        self._language_controls = QWidget()
-        control_row = QGridLayout(self._language_controls)
-        self._language_grid = control_row
-        control_row.setContentsMargins(0, 0, 0, 0)
-        control_row.setSpacing(6)
-        self._source_caption = QLabel(tr('原文语言'))
-        control_row.addWidget(self._source_caption, 0, 0)
+        self._elapsed_label.setVisible(False)
+        self.stage_focus = StageFocus(group)
+        self.stage_focus.setVisible(False)
+        self.stage_label = self.stage_focus._detail
+        self._progress_label = QLabel(tr('0 / 0 个文件'))
+        self._progress_label.setVisible(False)
+        self._page_progress_label = QLabel(tr('页数待确定'))
+        self._page_progress_label.setVisible(False)
+
+        self.step_panel = StepPanel()
+        self.step_panel.set_compact(True)
+        self.step_panel.setVisible(False)
+        self._sync_step_panel_config()
+        layout.addWidget(self.step_panel)
+
+        preview_header = QFrame()
+        preview_header.setObjectName("previewHeader")
+        preview_header.setFixedHeight(40)
+        header_row = QHBoxLayout(preview_header)
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(4)
+        self._preview_orig_btn = QPushButton(tr('原图'))
+        self._preview_result_btn = QPushButton(tr('译图'))
+        self._preview_nav_group = QButtonGroup(preview_header)
+        self._preview_nav_group.setExclusive(True)
+        for idx, btn in enumerate((self._preview_orig_btn, self._preview_result_btn)):
+            btn.setCheckable(True)
+            btn.setProperty("role", "nav")
+            self._preview_nav_group.addButton(btn, idx)
+            header_row.addWidget(btn)
+        self._preview_orig_btn.setChecked(True)
+        self._preview_nav_underline = SlidingNavUnderline(
+            preview_header, [self._preview_orig_btn, self._preview_result_btn]
+        )
+        header_row.addStretch(1)
+        self._edit_result_btn = QPushButton(tr('进入精修'))
+        self._edit_result_btn.setProperty("compact", True)
+        self._edit_result_btn.setProperty("role", "secondary")
+        self._edit_result_btn.clicked.connect(lambda: self.tabs.setCurrentWidget(self.editor_page))
+        header_row.addWidget(self._edit_result_btn, 0, Qt.AlignVCenter)
+        self._edit_all_btn = QPushButton(tr('一键精修'))
+        self._edit_all_btn.setProperty("compact", True)
+        self._edit_all_btn.setProperty("role", "secondary")
+        self._edit_all_btn.clicked.connect(self._open_all_in_editor)
+        header_row.addWidget(self._edit_all_btn, 0, Qt.AlignVCenter)
+        layout.addWidget(preview_header)
+
+        self.preview_tabs = QTabWidget()
+        self.preview_tabs.setDocumentMode(True)
+        self.preview_tabs.tabBar().hide()
+        self._preview_nav_group.idClicked.connect(self.preview_tabs.setCurrentIndex)
+        self.original_view = ImagePreview(import_action=True, import_role='secondary')
+        self.original_view.import_requested.connect(self._choose_files)
+        self.result_view = ImagePreview(illustration='studio-editor-v1.png')
+        self.preview_tabs.addTab(self.original_view, tr('原图'))
+        self.preview_tabs.addTab(self.result_view, tr('译图'))
+        self.preview_tabs.currentChanged.connect(self._on_preview_tab_changed)
+        layout.addWidget(self.preview_tabs, 1)
+        return group
+
+    def _on_preview_tab_changed(self, index: int) -> None:
+        if hasattr(self, '_preview_orig_btn'):
+            (self._preview_orig_btn if index == 0 else self._preview_result_btn).setChecked(True)
+
+    def _build_settings_panel(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName("settingsInspector")
+        panel.setMinimumWidth(304)
+        panel.setMaximumWidth(400)
+        self._settings_panel = panel
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self._pref_container = QScrollArea()
+        self._pref_container.setWidgetResizable(True)
+        self._pref_container.setFrameShape(QFrame.NoFrame)
+        self._pref_container.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        pref_content = QWidget()
+        self._pref_container.setWidget(pref_content)
+        pref_layout = QVBoxLayout(pref_content)
+        pref_layout.setContentsMargins(10, 8, 10, 10)
+        pref_layout.setSpacing(8)
+
+        # 1. Language & Output
+        self._section_language = CollapsibleSection(tr('语言与输出'), expanded=True)
         self._source_language = QComboBox()
-        self._source_language.setMinimumWidth(100)
-        self._source_language.setMaximumWidth(130)
         for code, label in SOURCE_LANGUAGES:
             self._source_language.addItem(tr(label), code)
         self._source_language.setCurrentIndex(max(0, self._source_language.findData(self.config.get("source_language", "ja"))))
         self._source_language.setToolTip(tr('其它语言可在设置中接入自定义 OCR'))
         self._source_language.currentIndexChanged.connect(self._change_source_language)
-        control_row.addWidget(self._source_language, 0, 1)
-        self._language_arrow = QLabel('→')
-        self._language_arrow.setProperty('muted', True)
-        self._language_arrow.setAccessibleName(tr('翻译方向'))
-        control_row.addWidget(self._language_arrow, 0, 2)
-        self._target_caption = QLabel(tr('译文'))
-        control_row.addWidget(self._target_caption, 0, 3)
+        self._section_language.add_row(tr('原文语言'), self._source_language)
+
         self._target_language = QComboBox()
         self._target_language.setAccessibleName(tr('译文简繁切换'))
-        self._target_language.setMinimumWidth(170 if ui_language() == 'en' else 140 if ui_language() == 'ja' else 110)
-        self._target_language.setMaximumWidth(200 if ui_language() == 'en' else 160 if ui_language() == 'ja' else 140)
         for code, label in TARGET_LANGUAGES:
             self._target_language.addItem(tr(label), code)
         self._target_language.setCurrentIndex(max(0, self._target_language.findData(self.config.get('target_language', 'zh-Hans'))))
         self._target_language.setToolTip(tr('选择简体中文或繁體中文，自动保存并用于后续翻译。'))
         self._target_language.currentIndexChanged.connect(self._change_target_language)
-        control_row.addWidget(self._target_language, 0, 4)
-        self._pref_toggle = QToolButton()
-        self._pref_toggle.setText(tr('翻译偏好'))
-        self._pref_toggle.setCheckable(True)
-        self._pref_toggle.setArrowType(Qt.RightArrow)
-        self._pref_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self._pref_toggle.setProperty("role", "quiet")
-        self._quick_options = QWidget()
-        quick_layout = QHBoxLayout(self._quick_options)
-        quick_layout.setContentsMargins(0, 0, 0, 0)
-        quick_layout.setSpacing(10)
+        self._section_language.add_row(tr('译文语言'), self._target_language)
+
+        output_widget = QWidget()
+        output_row = QHBoxLayout(output_widget)
+        output_row.setContentsMargins(0, 0, 0, 0)
+        output_row.setSpacing(6)
+        self._output_dir_input = ElidedPathLineEdit(str(self.config.get("page_output_dir", "")))
+        self._output_dir_input.setMinimumWidth(80)
+        self._output_dir_input.editingFinished.connect(self._apply_output_dir)
+        self._browse_output_btn = QPushButton(tr('浏览'))
+        self._browse_output_btn.setProperty("role", "secondary")
+        self._browse_output_btn.setProperty("compact", True)
+        self._browse_output_btn.clicked.connect(self._browse_output_dir)
+        output_row.addWidget(self._output_dir_input, 1)
+        output_row.addWidget(self._browse_output_btn)
+        self._section_language.add_row(tr('输出目录'), output_widget)
+        pref_layout.addWidget(self._section_language)
+
+        # 2. Font & Typography
+        self._section_typography = CollapsibleSection(tr('字体与排版'), expanded=True)
+        self._font_picker = TranslationFontPicker(self.config)
+        self._font_picker.selection_changed.connect(self._change_translation_font)
+        self._section_typography.add_widget(self._font_picker)
+        self._translation_color = TextColorPicker(self.config.get('text_color'))
+        self._translation_color.setAccessibleName(tr('译文默认文字颜色'))
+        self._translation_color.color_changed.connect(self._change_translation_color)
+        self._section_typography.add_row(tr('文字颜色'), self._translation_color)
+
+        self._translation_alignment = QComboBox()
+        self._translation_alignment.setAccessibleName(tr('译文默认竖排对齐'))
+        for value, label in VERTICAL_ALIGNMENTS:
+            self._translation_alignment.addItem(tr(label), value)
+        self._translation_alignment.setCurrentIndex(self._translation_alignment.findData(self.config['vertical_alignment']))
+        self._translation_alignment.setToolTip(tr('自动保存，下次翻译生效；竖排各列按最长列的顶部或底部对齐，整组文字保持居中。横排不受影响。'))
+        self._translation_alignment.currentIndexChanged.connect(self._change_translation_alignment)
+        self._section_typography.add_row(tr('竖排对齐'), self._translation_alignment)
+        pref_layout.addWidget(self._section_typography)
+
+        # 3. Translation Context
+        self._section_context = CollapsibleSection(tr('翻译上下文'), expanded=True)
+        prompt_label = QLabel(tr('背景提示词'))
+        prompt_label.setProperty("muted", True)
+        self._prompt_input = QPlainTextEdit()
+        self._prompt_input.setObjectName('prefInput')
+        self._prompt_input.setPlaceholderText(
+            tr('可填写故事背景、世界观、人物关系、语气风格等，翻译时会自动附加到提示词中')
+        )
+        self._prompt_input.setMinimumHeight(60)
+        self._prompt_input.setMaximumHeight(80)
+        self._section_context.add_widget(prompt_label)
+        self._section_context.add_widget(self._prompt_input)
+
+        names_header = QHBoxLayout()
+        names_header.setContentsMargins(0, 0, 0, 0)
+        names_header.setSpacing(6)
+        names_label = QLabel(tr('人名对照（每行一个）'))
+        names_label.setProperty("muted", True)
+        names_header.addWidget(names_label, 1)
+        self._terminology_btn = QPushButton(tr('作品术语库'))
+        self._terminology_btn.setProperty('role', 'secondary')
+        self._terminology_btn.setProperty('compact', True)
+        self._terminology_btn.clicked.connect(self._edit_terminology)
+        names_header.addWidget(self._terminology_btn)
+        names_header_widget = QWidget()
+        names_header_widget.setLayout(names_header)
+        self._names_input = QPlainTextEdit()
+        self._names_input.setObjectName('prefInput')
+        self._names_input.setPlaceholderText(tr('每行一个人名，按译文简繁填写，例如：\n路飞\n娜美\n索隆'))
+        self._names_input.setMinimumHeight(60)
+        self._names_input.setMaximumHeight(80)
+        self._terminology_summary = QLabel()
+        self._terminology_summary.setWordWrap(True)
+        self._terminology_summary.setProperty('muted', True)
+        self._section_context.add_widget(names_header_widget)
+        self._section_context.add_widget(self._names_input)
+        self._section_context.add_widget(self._terminology_summary)
+        pref_layout.addWidget(self._section_context)
+
+        # 4. Advanced (collapsed by default)
+        self._section_advanced = CollapsibleSection(tr('高级'), expanded=False)
         self._cuda_toggle = QCheckBox(tr('CUDA 加速'))
         self._cuda_toggle.setChecked(self.config['use_gpu'])
         self._cuda_toggle.setToolTip(tr('下次任务生效。自动检测模式会按 CUDA 是否可用选择模型。'))
@@ -434,34 +683,136 @@ class MainWindow(QMainWindow):
         self._cuda_help.setAccessibleDescription(cuda_note)
         self._cuda_help.setToolTip('<p>' + '</p><p>'.join(escape(cuda_note).split('\n\n')) + '</p>')
         cuda_layout = QHBoxLayout()
-        cuda_layout.setSpacing(4)
+        cuda_layout.setContentsMargins(0, 0, 0, 0)
+        cuda_layout.setSpacing(6)
         cuda_layout.addWidget(self._cuda_toggle)
         cuda_layout.addWidget(self._cuda_help, 0, Qt.AlignVCenter)
-        quick_layout.addLayout(cuda_layout)
-        quick_layout.addWidget(self._pref_toggle)
-        control_row.setColumnStretch(5, 1)
-        self._control_divider = QFrame()
-        self._control_divider.setObjectName('optionDivider')
-        self._control_divider.setFrameShape(QFrame.VLine)
-        self._control_divider.setFixedWidth(1)
-        self._language_stacked = False
-        self._start_btn = QPushButton(tr('开始翻译'))
-        self._start_btn.setProperty("role", "primary")
+        cuda_layout.addStretch(1)
+        self._section_advanced.add_layout(cuda_layout)
+
+        self._device_status_label = QLabel(tr('设备状态将在模型加载后显示'))
+        self._device_status_label.setObjectName('deviceSummary')
+        self._device_status_label.setWordWrap(True)
+        self._section_advanced.add_widget(self._device_status_label)
+
+        self._device_warning_label = QLabel()
+        self._device_warning_label.setObjectName('deviceWarning')
+        self._device_warning_label.setWordWrap(True)
+        self._device_warning_label.setVisible(False)
+        self._section_advanced.add_widget(self._device_warning_label)
+
+        self._retain_translation_context = QCheckBox(tr('保留上下文缓存'))
+        self._retain_translation_context.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self._retain_translation_context.setChecked(self.config.get('retain_translation_context', False))
+        self._retain_translation_context.setToolTip(tr('开启后多次翻译沿用同一上下文，并锁定断点续传；仅在任务开始时检查。'))
+        self._section_advanced.add_widget(self._retain_translation_context)
+
+        context_hint = QLabel(tr('上下文始终参与翻译。关闭后，下次任务开始前清空前文；缓存仍会保存。'))
+        context_hint.setObjectName('translationContextHint')
+        context_hint.setWordWrap(True)
+        context_hint.setProperty('muted', True)
+        self._section_advanced.add_widget(context_hint)
+
+        self._resume_enabled = QCheckBox(tr('断点续传：跳过已完成页面'))
+        self._resume_enabled.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self._resume_enabled.setChecked(self.config.get('resume_enabled', True))
+        self._resume_enabled.setToolTip(tr('中断后重新添加原文件并使用同一输出目录，即可继续。取消勾选将从头翻译。'))
+        self._resume_enabled.toggled.connect(self._save_translation_preferences)
+        self._section_advanced.add_widget(self._resume_enabled)
+        self._sync_context_retention()
+        self._retain_translation_context.toggled.connect(self._context_retention_changed)
+        pref_layout.addWidget(self._section_advanced)
+        pref_layout.addStretch(1)
+
+        self._prompt_input.setPlainText(self.config.get("translation_prompt", ""))
+        self._names_input.setPlainText(self.config.get("chinese_names", ""))
+        self._pref_save_timer = QTimer(self)
+        self._pref_save_timer.setSingleShot(True)
+        self._pref_save_timer.setInterval(400)
+        self._pref_save_timer.timeout.connect(self._save_translation_preferences)
+        self._prompt_input.textChanged.connect(self._schedule_save_preferences)
+        self._names_input.textChanged.connect(self._schedule_save_preferences)
+
+        outer.addWidget(self._pref_container, 1)
+
+        footer = QFrame()
+        footer.setObjectName("inspectorFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(14, 8, 14, 8)
+        footer_layout.setSpacing(8)
+        self._pref_scroll_value = 0
+        self._pref_save_error = False
+        self._pref_status = QLabel(tr('设置已自动保存'))
+        self._pref_status.setWordWrap(True)
+        self._pref_status.setProperty('muted', True)
+        self._pref_retry = QPushButton(tr('重试保存'))
+        self._pref_retry.setProperty('role', 'secondary')
+        self._pref_retry.setProperty('compact', True)
+        self._pref_retry.setVisible(False)
+        self._pref_retry.clicked.connect(self._save_translation_preferences)
+        footer_layout.addWidget(self._pref_status, 1)
+        footer_layout.addWidget(self._pref_retry)
+        outer.addWidget(footer)
+        return panel
+
+    def _build_bottom_bar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("bottomActionBar")
+        bar.setFixedHeight(56)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(16, 8, 16, 8)
+        layout.setSpacing(10)
+
+        self._bottom_status_dot = QLabel()
+        self._bottom_status_dot.setObjectName('statusDot')
+        self._bottom_status_dot.setFixedSize(8, 8)
+        self._bottom_status_dot.setProperty('state', 'idle')
+        layout.addWidget(self._bottom_status_dot)
+
+        self._bottom_status_btn = QPushButton(tr('就绪'))
+        self._bottom_status_btn.setObjectName('bottomStatusBtn')
+        self._bottom_status_btn.setCursor(Qt.PointingHandCursor)
+        self._bottom_status_btn.setToolTip(tr('点击展开或收起日志抽屉'))
+        self._bottom_status_btn.clicked.connect(lambda: self._log_toggle.toggle())
+        layout.addWidget(self._bottom_status_btn)
+
+        self._bottom_progress = QProgressBar()
+        self._bottom_progress.setObjectName('bottomProgressBar')
+        self._bottom_progress.setFixedWidth(120)
+        self._bottom_progress.setTextVisible(False)
+        self._bottom_progress.setVisible(False)
+        layout.addWidget(self._bottom_progress)
+
+        self._log_toggle = QPushButton(tr('日志 ▴'))
+        self._log_toggle.setCheckable(True)
+        self._log_toggle.setChecked(False)
+        self._log_toggle.setProperty("role", "quiet")
+        self._log_toggle.setProperty("compact", True)
+        self._log_toggle.setToolTip(tr('展开或收起底部日志抽屉'))
+        self._log_toggle.toggled.connect(self._toggle_log_panel)
+        layout.addWidget(self._log_toggle)
+
+        layout.addStretch(1)
+
+        self._pref_toggle = QPushButton(tr('翻译偏好'))
+        self._pref_toggle.setCheckable(True)
+        self._pref_toggle.setProperty("role", "quiet")
+        self._pref_toggle.setProperty("compact", True)
+        self._pref_toggle.toggled.connect(self._toggle_preferences)
+        layout.addWidget(self._pref_toggle)
+
         self._last_usage_report = None
         self._trial_outputs = []
         self._usage_report_timer = QTimer(self)
         self._usage_report_timer.setSingleShot(True)
         self._usage_report_timer.timeout.connect(self._show_usage)
-        self._trial_btn = QPushButton(tr('试译'))
-        self._trial_btn.setProperty('compact', True)
-        self._trial_btn.setToolTip(tr('先翻译队列开头的 1–3 页，查看效果和消耗'))
-        self._trial_btn.clicked.connect(self._start_trial)
         self._usage_btn = QPushButton(tr('消耗'), self)
         self._usage_btn.setProperty('compact', True)
         self._usage_btn.setToolTip(tr('查看本次翻译 token 用量并设置估算单价'))
         self._usage_btn.clicked.connect(self._show_usage)
         self._usage_btn.setEnabled(False)
         self._usage_btn.hide()
+
         self._task_menu_btn = QToolButton()
         self._task_menu_btn.setText(tr('任务'))
         self._task_menu_btn.setProperty('compact', True)
@@ -473,240 +824,28 @@ class MainWindow(QMainWindow):
         self._task_work_info = self._task_menu.addAction(tr('未启用作品术语库'))
         self._task_work_info.setEnabled(False)
         self._task_terms_action = self._task_menu.addAction(tr('作品术语库'), self._edit_terminology)
+        self._task_trial_action = self._task_menu.addAction(tr('多页试译…'), self._start_trial)
         self._task_menu.addSeparator()
         self._task_usage_action = self._task_menu.addAction(tr('翻译消耗'), self._show_usage)
         self._task_usage_action.setEnabled(False)
         self._task_menu_btn.setMenu(self._task_menu)
-        self._run_controls = QWidget()
-        run_row = QHBoxLayout(self._run_controls)
-        run_row.setContentsMargins(0, 0, 0, 0)
-        run_row.setSpacing(6)
-        for button in (self._task_menu_btn, self._trial_btn, self._start_btn):
-            run_row.addWidget(button)
-        self._output_controls = QWidget()
-        output_row = QHBoxLayout(self._output_controls)
-        output_row.setContentsMargins(0, 0, 0, 0)
-        output_row.setSpacing(6)
-        self._output_label = QLabel(tr('输出目录'))
-        output_row.addWidget(self._output_label)
-        self._output_dir_input = QLineEdit(str(self.config.get("page_output_dir", "")))
-        self._output_dir_input.setMinimumWidth(100)
-        self._output_dir_input.setCursorPosition(len(self._output_dir_input.text()))
-        self._output_dir_input.setToolTip(self._output_dir_input.text())
-        self._output_dir_input.textChanged.connect(self._output_dir_input.setToolTip)
-        self._browse_output_btn = QPushButton(tr('浏览'))
-        self._browse_output_btn.setProperty("compact", True)
-        self._browse_output_btn.clicked.connect(self._browse_output_dir)
-        output_row.addWidget(self._output_dir_input, 1)
-        output_row.addWidget(self._browse_output_btn)
-        control_layout.addWidget(self._control_bar)
-        self._font_picker = TranslationFontPicker(self.config)
-        self._font_picker.selection_changed.connect(self._change_translation_font)
-        self._pref_container = QScrollArea()
-        self._pref_container.setObjectName('prefContainer')
-        self._pref_container.setWidgetResizable(True)
-        self._pref_container.setFrameShape(QFrame.NoFrame)
-        self._pref_container.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._pref_container.setVisible(False)
-        pref_content = QWidget()
-        pref_content.setObjectName('prefContent')
-        self._pref_content = pref_content
-        self._pref_container.setWidget(pref_content)
-        pref_layout = QVBoxLayout(pref_content)
-        pref_layout.setContentsMargins(0, 10, 0, 4)
-        pref_layout.setSpacing(10)
-        pref_layout.addWidget(self._font_picker)
+        layout.addWidget(self._task_menu_btn)
 
-        left_panel = QWidget()
-        left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(8)
-        color_row = QHBoxLayout()
-        color_label = QLabel(tr('文字颜色'))
-        color_label.setMinimumWidth(76)
-        color_row.addWidget(color_label)
-        self._translation_color = TextColorPicker(self.config.get('text_color'))
-        self._translation_color.setAccessibleName(tr('译文默认文字颜色'))
-        self._translation_color.color_changed.connect(self._change_translation_color)
-        color_row.addWidget(self._translation_color)
-        color_row.addStretch(1)
-        left_layout.addLayout(color_row)
-        alignment_row = QHBoxLayout()
-        alignment_label = QLabel(tr('竖排列对齐'))
-        alignment_label.setMinimumWidth(76)
-        alignment_row.addWidget(alignment_label)
-        self._translation_alignment = QComboBox()
-        self._translation_alignment.setAccessibleName(tr('译文默认竖排列对齐'))
-        self._translation_alignment.setMinimumWidth(140)
-        self._translation_alignment.setMaximumWidth(180)
-        for value, label in VERTICAL_ALIGNMENTS:
-            self._translation_alignment.addItem(tr(label), value)
-        self._translation_alignment.setCurrentIndex(self._translation_alignment.findData(self.config['vertical_alignment']))
-        self._translation_alignment.setToolTip(tr('自动保存，下次翻译生效；竖排各列按最长列的顶部或底部对齐，整组文字保持居中。横排不受影响。'))
-        self._translation_alignment.currentIndexChanged.connect(self._change_translation_alignment)
-        alignment_row.addWidget(self._translation_alignment)
-        alignment_row.addStretch(1)
-        left_layout.addLayout(alignment_row)
+        self._trial_btn = QPushButton(tr('试译'))
+        self._trial_btn.setProperty("role", "secondary")
+        self._trial_btn.setToolTip(tr('仅翻译当前选中的一页'))
+        layout.addWidget(self._trial_btn)
 
-        self._retain_translation_context = QCheckBox(tr('保留上下文缓存'))
-        self._retain_translation_context.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self._retain_translation_context.setChecked(self.config.get('retain_translation_context', False))
-        self._retain_translation_context.setToolTip(tr('开启后多次翻译沿用同一上下文，并锁定断点续传；仅在任务开始时检查。'))
-        left_layout.addWidget(self._retain_translation_context)
-        context_hint = QLabel(tr('上下文始终参与翻译。关闭后，下次任务开始前清空前文；缓存仍会保存。'))
-        context_hint.setObjectName('translationContextHint')
-        context_hint.setWordWrap(True)
-        context_hint.setMaximumWidth(520)
-        context_hint.setProperty('muted', True)
-        left_layout.addWidget(context_hint)
+        self._stop_btn = QPushButton(tr('停止'))
+        self._stop_btn.setProperty("role", "quiet")
+        self._stop_btn.setToolTip(tr('请求停止，等待后台安全收尾'))
+        self._stop_btn.setVisible(False)
+        layout.addWidget(self._stop_btn)
 
-        self._resume_enabled = QCheckBox(tr('断点续传：跳过已完成页面'))
-        self._resume_enabled.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        self._resume_enabled.setChecked(self.config.get('resume_enabled', True))
-        self._resume_enabled.setToolTip(tr('中断后重新添加原文件并使用同一输出目录，即可继续。取消勾选将从头翻译。'))
-        self._resume_enabled.toggled.connect(self._save_translation_preferences)
-        left_layout.addWidget(self._resume_enabled)
-        self._sync_context_retention()
-        self._retain_translation_context.toggled.connect(self._context_retention_changed)
-
-        self._pref_scroll_value = 0
-        self._pref_save_error = False
-        preference_status = QHBoxLayout()
-        self._pref_status = QLabel(tr('设置会自动保存'))
-        self._pref_status.setWordWrap(True)
-        self._pref_status.setProperty('muted', True)
-        self._pref_retry = QPushButton(tr('重试保存'))
-        self._pref_retry.setProperty('compact', True)
-        self._pref_retry.setVisible(False)
-        self._pref_retry.clicked.connect(self._save_translation_preferences)
-        preference_status.addWidget(self._pref_status, 1)
-        preference_status.addWidget(self._pref_retry)
-        left_layout.addLayout(preference_status)
-        left_layout.addStretch(1)
-
-        right_panel = QWidget()
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(8)
-        prompt_panel = QVBoxLayout()
-        prompt_panel.setSpacing(4)
-        prompt_label = QLabel(tr('背景提示词'))
-        prompt_label.setProperty("muted", True)
-        self._prompt_input = QPlainTextEdit()
-        self._prompt_input.setObjectName('prefInput')
-        self._prompt_input.setPlaceholderText(
-            tr('可填写故事背景、世界观、人物关系、语气风格等，翻译时会自动附加到提示词中')
-        )
-        self._prompt_input.setMinimumHeight(62)
-        self._prompt_input.setMaximumHeight(72)
-        prompt_panel.addWidget(prompt_label)
-        prompt_panel.addWidget(self._prompt_input)
-
-        names_panel = QVBoxLayout()
-        names_panel.setSpacing(4)
-        names_label = QLabel(tr('中文人名（每行一个，AI 会自动对照）'))
-        names_label.setProperty("muted", True)
-        names_label.setWordWrap(True)
-        self._names_input = QPlainTextEdit()
-        self._names_input.setObjectName('prefInput')
-        self._names_input.setPlaceholderText(tr('例如：\n路飞\n娜美\n索隆'))
-        self._names_input.setMinimumHeight(62)
-        self._names_input.setMaximumHeight(72)
-        names_header = QHBoxLayout()
-        names_header.addWidget(names_label, 1)
-        self._terminology_btn = QPushButton(tr('作品术语库'))
-        self._terminology_btn.setProperty('compact', True)
-        self._terminology_btn.clicked.connect(self._edit_terminology)
-        names_header.addWidget(self._terminology_btn)
-        names_panel.addLayout(names_header)
-        names_panel.addWidget(self._names_input)
-        self._terminology_summary = QLabel()
-        self._terminology_summary.setWordWrap(True)
-        self._terminology_summary.setProperty('muted', True)
-        self._refresh_terminology_summary()
-        names_panel.addWidget(self._terminology_summary)
-        right_layout.addLayout(prompt_panel)
-        right_layout.addLayout(names_panel)
-        right_layout.addStretch(1)
-
-        self._pref_columns = QHBoxLayout()
-        self._pref_columns.setSpacing(24)
-        self._pref_columns.addWidget(left_panel, 3)
-        self._pref_columns.addWidget(right_panel, 2)
-        pref_layout.addLayout(self._pref_columns)
-
-        self._prompt_input.setPlainText(self.config.get("translation_prompt", ""))
-        self._names_input.setPlainText(self.config.get("chinese_names", ""))
-        self._pref_toggle.toggled.connect(self._toggle_preferences)
-        self._pref_save_timer = QTimer(self)
-        self._pref_save_timer.setSingleShot(True)
-        self._pref_save_timer.setInterval(400)
-        self._pref_save_timer.timeout.connect(self._save_translation_preferences)
-        self._prompt_input.textChanged.connect(self._schedule_save_preferences)
-        self._names_input.textChanged.connect(self._schedule_save_preferences)
-
-
-        control_layout.addWidget(self._pref_container)
-        layout.addWidget(control_card)
-        self._output_dir_input.editingFinished.connect(self._apply_output_dir)
-        self.stage_focus = StageFocus()
-        self.stage_label = self.stage_focus._detail
-        self._progress_label = QLabel(tr('0 / 0 个文件'))
-        self._progress_label.setProperty("muted", True)
-        self._page_progress_label = QLabel(tr('页数待确定'))
-        self._page_progress_label.setProperty("muted", True)
-        progress_header = QHBoxLayout()
-        progress_header.addWidget(self.stage_focus, 1)
-        progress_header.addWidget(self._page_progress_label)
-        progress_header.addWidget(self._progress_label)
-        layout.addLayout(progress_header)
-        self.step_panel = StepPanel()
-        self._sync_step_panel_config()
-        layout.addWidget(self.step_panel)
-        content_header = QHBoxLayout()
-        preview_label = PanelHeading("02", tr('检查结果'))
-        content_header.addWidget(preview_label, 1)
-        content_header.addWidget(self._elapsed_label)
-        self._edit_result_btn = QPushButton(tr('进入精修 →'))
-        self._edit_result_btn.setProperty("compact", True)
-        self._edit_result_btn.setProperty("role", "chip")
-        self._edit_result_btn.clicked.connect(lambda: self.tabs.setCurrentWidget(self.editor_page))
-        content_header.addWidget(self._edit_result_btn)
-        self._edit_all_btn = QPushButton(tr('一键精修'))
-        self._edit_all_btn.setProperty("compact", True)
-        self._edit_all_btn.setProperty("role", "chip")
-        self._edit_all_btn.clicked.connect(self._open_all_in_editor)
-        content_header.addWidget(self._edit_all_btn)
-        self._log_toggle = QToolButton()
-        self._log_toggle.setText(tr('详细日志'))
-        self._log_toggle.setCheckable(True)
-        self._log_toggle.setChecked(True)
-        self._log_toggle.setArrowType(Qt.DownArrow)
-        self._log_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self._log_toggle.setProperty("role", "quiet")
-        self._log_toggle.toggled.connect(self._toggle_log_panel)
-        content_header.addWidget(self._log_toggle)
-        layout.addLayout(content_header)
-        self.preview_tabs = QTabWidget()
-        self.preview_tabs.setDocumentMode(True)
-        self.original_view = ImagePreview(import_action=True)
-        self.original_view.import_requested.connect(self._choose_files)
-        self.result_view = ImagePreview(illustration='studio-editor-v1.png')
-        self.preview_tabs.addTab(self.original_view, tr('原图'))
-        self.preview_tabs.addTab(self.result_view, tr('译图'))
-        install_tab_motion(self.preview_tabs)
-        self._log_panel = LogPanel(self.diagnostics.log_path)
-        self.log_view = self._log_panel.view
-        self.work_splitter = QSplitter(Qt.Vertical)
-        self.work_splitter.setHandleWidth(8)
-        self.work_splitter.setChildrenCollapsible(False)
-        self.work_splitter.addWidget(self.preview_tabs)
-        self.work_splitter.addWidget(self._log_panel)
-        self.work_splitter.setStretchFactor(0, 1)
-        self.work_splitter.setStretchFactor(1, 0)
-        self.work_splitter.setSizes([420, 220])
-        layout.addWidget(self.work_splitter, 1)
-        return group
+        self._start_btn = QPushButton(tr('开始翻译'))
+        self._start_btn.setProperty("role", "primary")
+        layout.addWidget(self._start_btn)
+        return bar
 
     def _browse_output_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, tr('选择输出目录'), self._output_dir_input.text())
@@ -821,7 +960,7 @@ class MainWindow(QMainWindow):
         self.config = updated
         if self.pipeline is not None:
             self.pipeline.vertical_alignment = updated['vertical_alignment']
-        self._append_log(tr('译文竖排列对齐已保存：{_0}，下次翻译生效。', _0=self._translation_alignment.currentText()))
+        self._append_log(tr('译文竖排对齐已保存：{_0}，下次翻译生效。', _0=self._translation_alignment.currentText()))
 
     def _expand_document_paths(self, paths) -> tuple[list[Path], int]:
         documents: list[Path] = []
@@ -864,18 +1003,23 @@ class MainWindow(QMainWindow):
                 duplicates += 1
                 continue
             icon = self._thumbnail_icon(path)
+            pages = _count_file_pages(path)
             item = QListWidgetItem(icon, path.name)
             item.setData(Qt.UserRole, key)
             item.setData(Qt.UserRole + 1, path.name)
+            item.setData(Qt.UserRole + 2, pages)
+            item.setData(Qt.UserRole + 3, 'pending')
             item.setToolTip(str(path))
-            item.setText(tr('○ 等待\n{_0}', _0=path.name))
-            item.setSizeHint(QSize(180, 92))
+            item.setText(self._format_queue_item(path.name, pages, 'pending'))
+            item.setSizeHint(QSize(180, 68))
             self.file_list.addItem(item)
             if first_added is None:
                 first_added = item
             existing.add(key)
             added += 1
         if added:
+            self._completed_flash = False
+            self._complete_flash_timer.stop()
             self._append_log(tr('已添加 {_0} 个文件。', _0=added))
             self.file_list.setCurrentItem(first_added)
             self.tabs.setCurrentWidget(self.translate_tab)
@@ -944,6 +1088,27 @@ class MainWindow(QMainWindow):
             self.result_view.clear(tr('处理完成后显示译文'))
         self._update_actions()
 
+    @staticmethod
+    def _format_queue_item(name: str, pages: int, state_key: str) -> str:
+        state_labels = {
+            'pending': tr('待处理'),
+            'running': tr('进行中'),
+            'done': tr('完成'),
+            'failed': tr('失败'),
+            'cancelled': tr('已取消'),
+        }
+        label = state_labels.get(state_key, tr('待处理'))
+        return tr('{_0}\n{_1} 页 · {_2}', _0=name, _1=pages, _2=label)
+
+    def _set_item_state(self, item: QListWidgetItem, state_key: str) -> None:
+        name = item.data(Qt.UserRole + 1) or Path(item.data(Qt.UserRole)).name
+        pages = int(item.data(Qt.UserRole + 2) or 1)
+        item.setData(Qt.UserRole + 3, state_key)
+        item.setText(self._format_queue_item(name, pages, state_key))
+
+    def _total_queue_pages(self) -> int:
+        return sum(int(self.file_list.item(i).data(Qt.UserRole + 2) or 1) for i in range(self.file_list.count()))
+
     def _remove_selected(self) -> None:
         items = list(self.file_list.selectedItems())
         if not items:
@@ -956,10 +1121,12 @@ class MainWindow(QMainWindow):
         if self.file_list.count():
             self.file_list.setCurrentRow(max(0, next_row))
         else:
-            self.original_view.clear(tr('选择文件后显示原图'))
-            self.result_view.clear(tr('处理完成后显示译文'))
+            self.original_view.clear(tr('拖入漫画或文件夹'))
+            self.result_view.clear(tr('等待翻译结果'))
             self.step_panel.reset()
-        if added and self.step_panel._task_phase != 'idle':
+        self._completed_flash = False
+        self._complete_flash_timer.stop()
+        if self.step_panel._task_phase != 'idle':
             self.step_panel.reset()
         self._sync_step_panel_queue()
         self._update_actions()
@@ -967,15 +1134,17 @@ class MainWindow(QMainWindow):
     def _clear_files(self) -> None:
         self.file_list.clear()
         self.results.clear()
-        self.original_view.clear(tr('选择文件后显示原图'))
-        self.result_view.clear(tr('处理完成后显示译文'))
+        self.original_view.clear(tr('拖入漫画或文件夹'))
+        self.result_view.clear(tr('等待翻译结果'))
         self.stage_label.setText(tr('尚未开始'))
         self._progress_label.setText(tr('0 / 0 个文件'))
         self._page_progress_label.setText(tr('页数待确定'))
+        self._completed_flash = False
+        self._complete_flash_timer.stop()
         self.step_panel.reset()
         self._sync_step_panel_queue()
         if self.warmup_worker is None:
-            self._set_status(tr('等待任务'), "idle")
+            self._set_status(tr('就绪'), "idle")
         self._update_actions()
 
     def _set_status(self, text: str, state: str = "idle") -> None:
@@ -984,6 +1153,10 @@ class MainWindow(QMainWindow):
         self._status_dot.setProperty("state", state)
         refresh_style(self.status_label)
         refresh_style(self._status_dot)
+        if hasattr(self, '_bottom_status_dot'):
+            self._bottom_status_dot.setProperty("state", state)
+            refresh_style(self._bottom_status_dot)
+            set_pulse(self._bottom_status_dot, state in ('running', 'warming'))
         active_work = state in ('running', 'warming', 'stopping')
         active_prop = 'true' if active_work else 'false'
         if self.status_pill.property('active') != active_prop:
@@ -996,11 +1169,49 @@ class MainWindow(QMainWindow):
         self.status_pill.setToolTip(tr(text))
         if state not in ('running', 'stopping'):
             self.stage_focus.set_stage('—', text, self.stage_label.text())
+        self._refresh_bottom_status(text, state)
+
+    def _refresh_bottom_status(self, text: str | None = None, state: str | None = None) -> None:
+        if not hasattr(self, '_bottom_status_btn'):
+            return
+        status_text = text if text is not None else self.status_label.text()
+        if state == 'running' or (
+            self.worker is not None
+            and (not hasattr(self.worker, 'is_paused') or not self.worker.is_paused())
+            and not self._stop_requested
+        ):
+            done = self._page_done_count
+            total = self._page_total_count
+            if total > 0:
+                msg = tr('第 {_0}/{_1} 页', _0=done, _1=total)
+                if done > 0 and done < total and self._task_clock.isValid():
+                    elapsed_s = self._task_clock.elapsed() / 1000.0
+                    eta_s = max(1, round(elapsed_s * (total - done) / done))
+                    msg += tr(' · 预计剩余 {_0:02d}:{_1:02d}', _0=eta_s // 60, _1=eta_s % 60)
+                self._bottom_status_btn.setText(msg)
+                return
+        self._bottom_status_btn.setText(status_text)
 
     def _update_elapsed(self):
         if self._task_clock.isValid():
             seconds = self._task_clock.elapsed() // 1000
             self._elapsed_label.setText(tr('耗时 {_0:02d}:{_1:02d}', _0=seconds // 60, _1=seconds % 60))
+            if self.worker is not None and (not hasattr(self.worker, 'is_paused') or not self.worker.is_paused()):
+                self._refresh_bottom_status(state='running')
+
+    def _step_start_spinner(self) -> None:
+        warming = self.warmup_worker is not None and self.warmup_worker.isRunning()
+        if not warming:
+            self._spinner_timer.stop()
+            self._start_btn.setIcon(QIcon())
+            return
+        self._spinner_angle = (self._spinner_angle + 30) % 360
+        self._start_btn.setIcon(_spinner_icon(self._spinner_angle))
+        self._start_btn.setIconSize(QSize(14, 14))
+
+    def _clear_complete_flash(self) -> None:
+        self._completed_flash = False
+        self._update_actions()
 
     def _start_warmup(self) -> None:
         self._warmup_timer.stop()
@@ -1019,37 +1230,73 @@ class MainWindow(QMainWindow):
         self.warmup_worker.finished.connect(self._on_warmup_finished)
         # Let the first paint and normal input handling win over model I/O.
         self.warmup_worker.start(QThread.LowPriority)
-        self.stage_label.setText(tr('正在加载本地模型，可先添加待处理文件'))
+        self.stage_label.setText(tr('正在加载本地模型…'))
         self._progress_label.setText(tr('模型预热'))
+        self._bottom_progress.setRange(0, 0)
+        self._bottom_progress.setVisible(True)
         self._set_status(tr('模型准备中'), "warming")
+        if not reduced_motion():
+            self._spinner_timer.start()
         self._update_actions()
         self._append_log(tr('正在预热 AI 管线...'))
 
     def _on_warmup_log(self, message: str) -> None:
-        if message and not message.startswith("["):
-            self.stage_label.setText(tr(message))
+        if message:
+            clean = _sanitize_warmup_message(message)
+            self.stage_label.setText(clean)
+            if self.warmup_worker is not None:
+                self._bottom_status_btn.setText(clean)
 
     def _on_warmup_finished(self, success: int, failed: int) -> None:
         if self.warmup_worker is not None:
             self.warmup_worker.wait()
             self.warmup_worker.deleteLater()
         self.warmup_worker = None
+        self._spinner_timer.stop()
+        self._start_btn.setIcon(QIcon())
+        self._bottom_progress.setVisible(False)
         self._progress_label.setText(tr('0 / 0 个文件'))
         self._page_progress_label.setText(tr('页数待确定'))
         if self.pipeline is None:
-            self.stage_label.setText(tr('模型初始化未完成，请在报错日志中查看原因'))
+            self.stage_label.setText(tr('模型初始化未完成，请打开日志或诊断查看原因'))
             self._set_status(tr('模型准备失败'), "error")
         else:
             self.stage_label.setText(tr('模型已就绪，添加文件后即可开始'))
-            self._set_status(tr('模型已就绪'), "ready")
+            self._set_status(tr('就绪'), "ready")
         self._update_actions()
 
-    def _start_translation(self, checked=False, *, trial_pages=0) -> None:
+    def _on_start_btn_clicked(self) -> None:
+        if self.worker is not None and self.worker.isRunning():
+            if self.worker.is_paused():
+                self.worker.resume()
+                self._set_status(tr('正在翻译'), "running")
+            else:
+                self.worker.pause()
+                self._set_status(tr('已暂停'), "warning")
+            self._update_actions()
+            return
+        self._completed_flash = False
+        self._complete_flash_timer.stop()
+        self._start_translation()
+
+    def _start_trial_translation(self) -> None:
+        selected = self.file_list.selectedItems()
+        if not selected:
+            return
+        target = Path(selected[-1].data(Qt.UserRole))
+        self._start_translation(files_override=[target], trial=True)
+
+    def _start_translation(self, files_override: list[Path] | bool | None = None, *, trial: bool = False, trial_pages: int = 0) -> None:
+        if isinstance(files_override, bool):
+            files_override = None
         if self.worker is not None or self.warmup_worker is not None:
             return
         self._warmup_timer.stop()
         self._stop_requested = False
-        files = self._all_files()
+        self._completed_flash = False
+        self._complete_flash_timer.stop()
+        self._trial_mode = bool(trial)
+        files = list(files_override) if files_override is not None else self._all_files()
         if not files:
             self._set_status(tr('请先添加文件'), "warning")
             return
@@ -1096,11 +1343,15 @@ class MainWindow(QMainWindow):
             worker_config.update(trial_page_limit=trial_pages, resume_enabled=False,
                                  retain_translation_context=False)
             output_dir = output_dir / 'trial' / uuid.uuid4().hex[:12]
-        for index in range(self.file_list.count() if not trial_pages else 0):
-            item = self.file_list.item(index)
-            key = item.data(Qt.UserRole)
-            item.setText(tr('○ 等待\n{_0}', _0=item.data(Qt.UserRole + 1) or Path(key).name))
-            self.results.pop(key, None)
+        target_keys = {str(path.resolve()) for path in files}
+        self._worker_file_keys = [str(path.resolve()) for path in files]
+        if not trial_pages:
+            for index in range(self.file_list.count()):
+                item = self.file_list.item(index)
+                key = item.data(Qt.UserRole)
+                if key in target_keys:
+                    self._set_item_state(item, 'pending')
+                    self.results.pop(key, None)
 
         self.worker = BatchWorker(
             files,
@@ -1111,6 +1362,8 @@ class MainWindow(QMainWindow):
         )
         self._active_task_id = self.worker.task_id
         self._warmup_task_id = None
+        self._page_done_count = 0
+        self._page_total_count = 0
         self.worker.progress.connect(self._on_progress)
         self.worker.log.connect(self._append_log)
         self.worker.stage_event.connect(self._on_stage_event)
@@ -1124,6 +1377,8 @@ class MainWindow(QMainWindow):
         self._elapsed_timer.start()
         self.worker.start()
 
+        self._bottom_progress.setRange(0, 0)
+        self._bottom_progress.setVisible(True)
         self._progress_label.setText(f'0 / {len(files)}')
         self._page_progress_label.setText(tr('页数待确定'))
         self.stage_label.setText(tr('任务已创建，正在准备第一份文件'))
@@ -1192,6 +1447,7 @@ class MainWindow(QMainWindow):
             self._stop_btn.setEnabled(False)
             self._set_status(tr('正在停止'), "stopping")
             self.stage_label.setText(tr('正在安全停止当前任务…'))
+            self._update_actions()
 
     def _set_running(self, running: bool) -> None:
         if running:
@@ -1201,16 +1457,41 @@ class MainWindow(QMainWindow):
         self._update_actions()
 
     def _update_actions(self) -> None:
-        running = self.worker is not None
+        running = self.worker is not None and (not hasattr(self.worker, 'isRunning') or self.worker.isRunning())
         warming = self.warmup_worker is not None and self.warmup_worker.isRunning()
         count = self.file_list.count()
         selected_count = len(self.file_list.selectedItems())
-        self._start_btn.setText(tr('开始翻译（{_0}）', _0=count) if count else tr('开始翻译'))
-        self._start_btn.setEnabled(not running and not warming and count > 0)
-        self._trial_btn.setEnabled(not running and not warming and count > 0)
+        total_pages = self._total_queue_pages()
+        if running:
+            paused = self.worker.is_paused() if hasattr(self.worker, 'is_paused') else False
+            self._start_btn.setText(tr('继续') if paused else tr('暂停'))
+            self._start_btn.setEnabled(not self._stop_requested)
+            self._start_btn.setToolTip(tr('继续当前翻译任务') if paused else tr('暂停当前翻译任务'))
+        elif warming:
+            self._start_btn.setText(tr('模型准备中…'))
+            self._start_btn.setEnabled(False)
+            self._start_btn.setToolTip(tr('本地模型正在准备，完成后即可开始'))
+        elif self._completed_flash and count > 0:
+            self._start_btn.setText(tr('已完成 ✓'))
+            self._start_btn.setEnabled(True)
+            self._start_btn.setToolTip(tr('翻译已完成；点击可重新开始'))
+        elif count > 0:
+            self._start_btn.setText(tr('开始翻译（{_0} 页）', _0=total_pages))
+            self._start_btn.setEnabled(True)
+            self._start_btn.setToolTip(tr('开始处理当前队列中的 {_0} 页', _0=total_pages))
+        else:
+            self._start_btn.setText(tr('开始翻译'))
+            self._start_btn.setEnabled(False)
+            self._start_btn.setToolTip(tr('请先添加漫画'))
+
+        self._trial_btn.setEnabled(not running and not warming and selected_count > 0)
+        self._trial_btn.setToolTip(
+            tr('仅翻译当前选中的一页') if selected_count > 0 else tr('请先在队列中选择一页')
+        )
         self._usage_btn.setEnabled(not running and bool(self._last_usage_report))
         self._task_menu_btn.setEnabled(not running)
         self._task_terms_action.setEnabled(not running)
+        self._task_trial_action.setEnabled(not running and not warming and count > 0)
         self._task_usage_action.setEnabled(not running and bool(self._last_usage_report))
         self._stop_btn.setVisible(running)
         self._stop_btn.setEnabled(running and not self._stop_requested)
@@ -1231,30 +1512,26 @@ class MainWindow(QMainWindow):
         self._target_language.setEnabled(not running and not warming)
         self._translation_alignment.setEnabled(not running and not warming)
         self._file_count_label.setText(tr('{_0} 个文件', _0=count))
-        compact_pref = self.height() < 680 and self._pref_toggle.isChecked()
-        self.step_panel.setVisible((count > 0 or running) and not compact_pref)
-        self.stage_focus.setVisible((count > 0 or running or warming) and not compact_pref)
-        self._page_progress_label.setVisible((count > 0 or running) and not compact_pref)
-        self._progress_label.setVisible((count > 0 or running) and not compact_pref)
-        self._file_selection_label.setText(
-            tr('已选 {_0} 个', _0=selected_count) if selected_count else tr('支持图片、PDF 与 CBZ')
-        )
+        self.step_panel.setVisible(running)
+        self.preview_tabs.tabBar().setEnabled(count > 0)
+        if hasattr(self, '_preview_orig_btn'):
+            self._preview_orig_btn.setEnabled(count > 0)
+            self._preview_result_btn.setEnabled(count > 0)
+
         selected = self.file_list.selectedItems()
         output = self.results.get(selected[-1].data(Qt.UserRole)) if selected else None
-        self._edit_result_btn.setEnabled(bool(output and (
-            Path(output).suffix.lower() not in PROJECT_EXTS or project_link_path(output).is_file())))
-        self._edit_result_btn.setToolTip(tr('精修已生成的结果') if self._edit_result_btn.isEnabled() else tr('请选择已完成且带精修资料的结果'))
+        can_edit_single = bool(output and (
+            Path(output).suffix.lower() not in PROJECT_EXTS or project_link_path(output).is_file()))
+        self._edit_result_btn.setEnabled(can_edit_single)
+        self._edit_result_btn.setVisible(can_edit_single)
+        self._edit_result_btn.setToolTip(tr('精修已生成的结果') if can_edit_single else tr('请选择已完成且带精修资料的结果'))
         editable = self._editable_outputs()
-        self._edit_all_btn.setEnabled(bool(editable) and not running)
+        can_edit_all = bool(editable) and not running
+        self._edit_all_btn.setEnabled(can_edit_all)
+        self._edit_all_btn.setVisible(bool(editable))
         self._edit_all_btn.setToolTip(
             tr('把上次任务的全部结果加入嵌字精修列表') if editable
             else tr('上次任务还没有可精修的结果'))
-        if warming:
-            self._start_btn.setToolTip(tr('本地模型正在准备，完成后即可开始'))
-        elif not count:
-            self._start_btn.setToolTip(tr('请先添加漫画文件'))
-        else:
-            self._start_btn.setToolTip(tr('开始处理当前列表中的 {_0} 个文件', _0=count))
 
     def _on_progress(self, done: int, total: int, message: str) -> None:
         self._progress_label.setText(tr('{_0} / {_1} 个文件', _0=done, _1=total))
@@ -1300,17 +1577,81 @@ class MainWindow(QMainWindow):
         self.stage_label.setText(detail)
         self.stage_label.setToolTip(tr(event['message']))
         index = event['document_index']
-        if not self.worker._trial_limit and 0 < index <= self.file_list.count():
-            item = self.file_list.item(index - 1)
-            state = {'failed': tr('⊠ 失败'), 'cancelled': tr('— 已取消')}.get(event['state'], tr('◉ 处理中'))
-            item.setText(f'{state}\n{item.data(Qt.UserRole + 1)}')
+        if not getattr(self.worker, '_trial_limit', 0):
+            keys = getattr(self, '_worker_file_keys', None)
+            target_key = keys[index - 1] if keys and 0 < index <= len(keys) else None
+            for row in range(self.file_list.count()):
+                item = self.file_list.item(row)
+                if (target_key is not None and item.data(Qt.UserRole) == target_key) or (
+                    target_key is None and row == index - 1
+                ):
+                    state_key = {'failed': 'failed', 'cancelled': 'cancelled'}.get(event['state'], 'running')
+                    self._set_item_state(item, state_key)
+                    break
 
     def _on_page_progress(self, done, total):
+        self._page_done_count = done
+        self._page_total_count = total
         self._page_progress_label.setText(tr('已处理 {_0} / {_1} 页', _0=done, _1=total))
+        if total > 0:
+            self._bottom_progress.setRange(0, total)
+            self._bottom_progress.setValue(min(done, total))
+        self._refresh_bottom_status()
+
+    @staticmethod
+    def _provider_label(providers) -> str:
+        return 'CUDA' if any('CUDA' in p for p in providers) else 'CPU'
+
+    def _update_device_status(self, pipeline) -> None:
+        if not hasattr(self, '_device_status_label') or pipeline is None:
+            return
+        stages = []
+        cpu_fallbacks = []
+        det = getattr(pipeline, 'detector', None)
+        det_session = getattr(det, 'session', None)
+        if det_session is not None and hasattr(det_session, 'get_providers'):
+            dev = self._provider_label(det_session.get_providers())
+            stages.append(tr('检测: {_0}', _0=dev))
+            if dev == 'CPU':
+                cpu_fallbacks.append(tr('检测'))
+        ocr_engine = getattr(pipeline, 'ocr_engine', None)
+        ocr_rec = getattr(ocr_engine, 'recognizer', None) if ocr_engine is not None else None
+        ocr_providers = []
+        if ocr_rec is not None:
+            for value in vars(ocr_rec).values():
+                if hasattr(value, 'get_providers'):
+                    ocr_providers.extend(value.get_providers())
+        if ocr_providers:
+            dev = self._provider_label(ocr_providers)
+            stages.append(f'OCR: {dev}')
+            ocr_cpu_expected = (
+                getattr(pipeline, 'ocr_backend_active', '') == 'charspot'
+                or getattr(ocr_rec, 'vision_name', '') == 'vision_int4.onnx'
+            )
+            if dev == 'CPU' and not ocr_cpu_expected:
+                cpu_fallbacks.append('OCR')
+        inp = getattr(pipeline, 'inpainter', None)
+        inp_sess = getattr(inp, 'onnx_session', None)
+        if inp_sess is not None and hasattr(inp_sess, 'get_providers'):
+            dev = self._provider_label(inp_sess.get_providers())
+            stages.append(tr('修复: {_0}', _0=dev))
+            if dev == 'CPU':
+                cpu_fallbacks.append(tr('背景修复'))
+        summary = ' · '.join(stages) if stages else tr('本地模型已就绪')
+        self._device_status_label.setText(tr('运行设备：{_0}', _0=summary))
+        if self.config.get('use_gpu', True) and cpu_fallbacks:
+            self._device_warning_label.setText(
+                tr('已开启 CUDA 加速，但 {_0} 已回退到 CPU 运行（请检查显卡驱动或 CUDA/cuDNN）',
+                   _0='、'.join(cpu_fallbacks))
+            )
+            self._device_warning_label.setVisible(True)
+        else:
+            self._device_warning_label.setVisible(False)
 
     def _on_pipeline_ready(self, pipeline) -> None:
         self.pipeline = pipeline
         self.pipeline_fingerprint = config_fingerprint(self.config)
+        self._update_device_status(pipeline)
         self._append_log(tr('AI 模型初始化完成。'))
 
     def _on_image_done(self, input_path: str, output_path: str) -> None:
@@ -1328,7 +1669,7 @@ class MainWindow(QMainWindow):
         for i in range(self.file_list.count()):
             item = self.file_list.item(i)
             if item.data(Qt.UserRole) == key:
-                item.setText(tr('✓ 完成\n{_0}', _0=item.data(Qt.UserRole + 1) or Path(key).name))
+                self._set_item_state(item, 'done')
                 break
 
         selected = self.file_list.selectedItems()
@@ -1348,7 +1689,7 @@ class MainWindow(QMainWindow):
             item = self.file_list.item(index)
             original_name = item.data(Qt.UserRole + 1) or Path(item.data(Qt.UserRole)).name
             if original_name == name:
-                item.setText(tr('⊠ 失败\n{_0}', _0=original_name))
+                self._set_item_state(item, 'failed')
                 item.setToolTip(f'{item.data(Qt.UserRole)}\n{message}')
                 break
         self._append_log(tr('[失败] {_0}: {_1}', _0=name, _1=message))
@@ -1364,14 +1705,19 @@ class MainWindow(QMainWindow):
             self.worker.wait()
             self.worker.deleteLater()
             self.worker = None
+        trial_mode = self._trial_mode
+        self._trial_mode = False
+        target_keys = set(getattr(self, '_worker_file_keys', []) or [])
+        expected_total = len(target_keys) if trial_mode and target_keys else self.file_list.count()
         current = self._current_result_paths()
         if current:
             self._last_outputs = current
             self._save_last_outputs()
         self._elapsed_timer.stop()
+        self._bottom_progress.setVisible(False)
         self._update_elapsed()
-        self._set_running(False)
         if trial:
+            self._set_running(False)
             self.stage_label.setText(tr('试译结束，结果已单独保存。'))
             self._set_status(tr('试译完成') if not failed and not self._stop_requested else tr('试译已结束'),
                              'ready' if not failed and not self._stop_requested else 'warning')
@@ -1385,16 +1731,19 @@ class MainWindow(QMainWindow):
             self._usage_report_timer.start(0)
             return
         total_done = success + failed
-        if self._stop_requested and total_done < self.file_list.count():
+        if self._stop_requested and total_done < expected_total:
             summary = tr('已停止，完成 {_0} 个文件，失败 {_1} 个文件。', _0=success, _1=failed)
             self.step_panel.mark_cancelled()
             state = "cancelled"
             status = tr('任务已取消')
             for index in range(self.file_list.count()):
                 item = self.file_list.item(index)
-                if item.data(Qt.UserRole) not in self.results and not item.text().startswith("⊠"):
-                    item.setText(tr('— 已取消\n{_0}', _0=item.data(Qt.UserRole + 1)))
-        elif failed or total_done < self.file_list.count():
+                key = item.data(Qt.UserRole)
+                if trial_mode and target_keys and key not in target_keys:
+                    continue
+                if key not in self.results and item.data(Qt.UserRole + 3) != 'failed':
+                    self._set_item_state(item, 'cancelled')
+        elif failed or total_done < expected_total:
             summary = tr('处理结束：成功 {_0} 个文件，失败 {_1} 个文件。', _0=success, _1=failed)
             self.step_panel.mark_failed()
             state = "error"
@@ -1404,12 +1753,23 @@ class MainWindow(QMainWindow):
             self.step_panel.mark_done()
             state = "success"
             status = tr('全部完成')
+            if success > 0:
+                self._completed_flash = True
+                self._complete_flash_timer.start()
+                if self.results:
+                    selected = self.file_list.selectedItems()
+                    key = selected[-1].data(Qt.UserRole) if selected else None
+                    out = self.results.get(key) if key else next(iter(self.results.values()), None)
+                    if out:
+                        self.result_view.set_image(out)
+                        self.preview_tabs.setCurrentWidget(self.result_view)
+        self._set_running(False)
         self._set_status(status, state)
         self.stage_label.setText(tr(summary))
         self._append_log(summary)
         self._log_panel.flush_all()
         self._update_actions()
-        if failed and total_done == self.file_list.count():
+        if failed and total_done == expected_total:
             self._show_issue_prompt()
         if state == 'success' and success > 0 and not self._stop_requested:
             self._maybe_show_star_prompt()
@@ -1536,135 +1896,15 @@ class MainWindow(QMainWindow):
 
     def _toggle_preferences(self, checked: bool) -> None:
         if not checked:
-            if self._pref_animation is None:
-                self._pref_scroll_value = self._pref_container.verticalScrollBar().value()
+            self._pref_scroll_value = self._pref_container.verticalScrollBar().value()
             if self._pref_save_timer.isActive():
                 self._save_translation_preferences()
-        self._pref_toggle.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
-        self._ui_settings.setValue('ui/preferencesVisible', checked)
-        self._animate_preferences(checked)
-
-    def _sync_pref_columns(self) -> None:
-        if not hasattr(self, '_pref_columns'):
-            return
-        control_layout = self._control_card.layout()
-        margins = control_layout.contentsMargins()
-        available_width = (
-            self._control_card.contentsRect().width()
-            - margins.left()
-            - margins.right()
-        )
-        if available_width <= 0:
-            available_width = max(0, self.width() - 320)
-        direction = (
-            QHBoxLayout.LeftToRight
-            if available_width >= 680
-            else QHBoxLayout.TopToBottom
-        )
-        if self._pref_columns.direction() == direction:
-            return
-        self._pref_columns.setDirection(direction)
-        self._pref_content.layout().invalidate()
-        self._pref_content.updateGeometry()
-
-    def _pref_target_height(self) -> int:
-        self._sync_pref_columns()
-        self._pref_content.layout().activate()
-        content_height = self._pref_content.sizeHint().height()
-        if content_height <= 0:
-            content_height = 276
-        if self.height() < 760:
-            stage_visible = (
-                hasattr(self, 'stage_focus')
-                and not self.stage_focus.isHidden()
-            )
-            reserve = 392 + (40 if stage_visible else 0)
-            available = max(56, self.height() - reserve)
-            return min(max(240, min(content_height + 6, 300)), available)
-
-        cap = min(320, max(220, self.height() - 500))
-        return max(220, min(content_height + 6, cap))
-
-    def _unfreeze_pref_content(self) -> None:
-        if hasattr(self, '_pref_content'):
-            self._pref_content.setMinimumSize(0, 0)
-            self._pref_content.setMaximumSize(16777215, 16777215)
-        self._pref_container.setWidgetResizable(True)
-
-    def _animate_preferences(self, expand: bool) -> None:
-        container = self._pref_container
-        previous = self._pref_animation
-        if previous is not None:
-            self._pref_animation = None
-            previous.stop()
-            previous.deleteLater()
-
-        start = 0 if container.isHidden() else container.height()
-        if start > 10000:
-            start = 0
-        self._unfreeze_pref_content()
-        self._pref_animating = True
-        self._apply_compact_layout()
-        target = self._pref_target_height() if expand else 0
-
-        if (
-            not self.isVisible()
-            or reduced_motion()
-            or self.height() < 680
-            or start == target
-        ):
-            self._finish_preferences_animation(expand, None)
-            return
-
-        container.setFixedHeight(start)
-        container.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        container.show()
-        if expand:
-            container.verticalScrollBar().setValue(self._pref_scroll_value)
-
-        control_layout = self._control_card.layout()
-        work_layout = getattr(self, '_work_layout', None)
-
-        animation = QVariantAnimation(self)
-        animation.setDuration(230 if expand else 195)
-        animation.setStartValue(float(start))
-        animation.setEndValue(float(target))
-        animation.setEasingCurve(STANDARD)
-
-        def apply_height(value) -> None:
-            if self._pref_animation is not animation:
-                return
-            container.setFixedHeight(max(0, round(float(value))))
-            control_layout.activate()
-            if work_layout is not None:
-                work_layout.activate()
-
-        animation.valueChanged.connect(apply_height)
-        animation.finished.connect(
-            lambda: self._finish_preferences_animation(expand, animation)
-        )
-        self._pref_animation = animation
-        animation.start()
-
-    def _finish_preferences_animation(self, expand: bool, animation) -> None:
-        if self._pref_animation is not animation:
-            return
-        self._pref_animation = None
-        self._pref_animating = False
-        if animation is not None:
-            animation.deleteLater()
-
-        container = self._pref_container
-        self._unfreeze_pref_content()
-        container.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        container.setVisible(expand)
-        self._apply_compact_layout()
-        self._control_card.layout().activate()
-        work_layout = getattr(self, '_work_layout', None)
-        if work_layout is not None:
-            work_layout.activate()
-        if expand:
+        self._inspector_user_choice = bool(checked)
+        self._ui_settings.setValue('ui/inspectorVisible', bool(checked))
+        self._settings_panel.setVisible(bool(checked))
+        if checked:
             self._restore_preferences_scroll()
+        self._apply_compact_layout()
 
     def _restore_preferences_scroll(self) -> None:
         QTimer.singleShot(0, self, self._apply_preferences_scroll)
@@ -1672,6 +1912,18 @@ class MainWindow(QMainWindow):
     def _apply_preferences_scroll(self) -> None:
         if isValid(self) and isValid(self._pref_container):
             self._pref_container.verticalScrollBar().setValue(self._pref_scroll_value)
+
+    def _update_log_toggle_text(self) -> None:
+        if not hasattr(self, '_log_toggle'):
+            return
+        visible = self._log_toggle.isChecked()
+        if visible:
+            self._unread_log_errors = 0
+            self._log_toggle.setText(tr('日志 ▾'))
+        elif self._unread_log_errors > 0:
+            self._log_toggle.setText(tr('日志 ▴ ({_0})', _0=self._unread_log_errors))
+        else:
+            self._log_toggle.setText(tr('日志 ▴'))
 
     def _toggle_log_panel(self, visible: bool) -> None:
         was_visible = self._log_panel.isVisible()
@@ -1684,109 +1936,55 @@ class MainWindow(QMainWindow):
                 self._log_panel.setVisible(False)
         else:
             self._log_panel.setVisible(visible)
-        self._log_toggle.setText(tr('详细日志') if visible else tr('展开日志'))
-        self._log_toggle.setArrowType(Qt.DownArrow if visible else Qt.RightArrow)
+        self._ui_settings.setValue('ui/logDrawerVisible', bool(visible))
+        self._update_log_toggle_text()
         self._apply_compact_layout()
 
     def _apply_compact_layout(self):
         if not hasattr(self, 'preview_tabs'):
             return
-        compact = self.height() < 680
-        # Leave a useful image viewport; additional preferences scroll inside the foldout.
-        expanded = self._pref_toggle.isChecked()
-        compact_pref = compact and expanded
-        active_items = self.file_list.count() > 0 or self.worker is not None
-        warming = getattr(self, 'warmup_worker', None) is not None
-        if hasattr(self, 'stage_focus'):
-            self.stage_focus.setVisible((active_items or warming) and not compact_pref)
-            self._page_progress_label.setVisible(active_items and not compact_pref)
-            self._progress_label.setVisible(active_items and not compact_pref)
-        if self._pref_animating:
-            self._sync_pref_columns()
-        else:
-            wanted = self._pref_target_height() if expanded else 0
-            self._pref_container.setFixedHeight(wanted)
-        self._brand_title.setFont(brand_font(28 if self.width() < 960 else 36 if self.width() < 1180 else 40))
-        self._header_layout.setContentsMargins(12 if self.width() < 1120 else 20, 8, 12 if self.width() < 1120 else 20, 8)
-        self._nav_auto.setText(tr('自动处理') if (self.width() < 1120 or ui_language() != 'zh-CN') else tr('01  自动处理'))
-        self._nav_editor.setText(tr('嵌字精修') if (self.width() < 1120 or ui_language() != 'zh-CN') else tr('02  嵌字精修'))
-        narrow = self.width() < 1120
-        self._more_btn.setVisible(narrow)
-        self._output_btn.setVisible(not narrow)
-        self._issue_btn.setVisible(not narrow)
-        self._settings_btn.setVisible(self.width() >= 960)
-        self._logs_btn.setVisible(self.width() >= 960)
-        inline = self.width() >= (1580 if ui_language() == 'en' else 1500 if ui_language() == 'ja' else 1420)
-        controls_mode = 'inline' if inline else 'narrow' if self.width() < 880 else 'split'
-        stacked = controls_mode == 'split' and ui_language() != 'zh-CN'
-        if stacked != self._language_stacked:
-            self._language_stacked = stacked
-            fields = (self._source_caption, self._source_language, self._language_arrow,
-                      self._target_caption, self._target_language)
-            for widget in fields:
-                self._language_grid.removeWidget(widget)
-            if stacked:
-                self._language_grid.addWidget(self._source_caption, 0, 0)
-                self._language_grid.addWidget(self._source_language, 0, 1)
-                self._language_grid.addWidget(self._target_caption, 1, 0)
-                self._language_grid.addWidget(self._target_language, 1, 1)
-                self._language_arrow.setVisible(False)
-            else:
-                self._language_grid.addWidget(self._source_caption, 0, 0)
-                self._language_grid.addWidget(self._source_language, 0, 1)
-                self._language_grid.addWidget(self._language_arrow, 0, 2)
-                self._language_grid.addWidget(self._target_caption, 0, 3)
-                self._language_grid.addWidget(self._target_language, 0, 4)
-                self._language_arrow.setVisible(True)
-            self._language_grid.setColumnStretch(5, 1)
-        if controls_mode != self._controls_mode:
-            self._controls_mode = controls_mode
-            for widget in (self._language_controls, self._output_controls, self._run_controls,
-                           self._quick_options, self._control_divider):
-                self._control_grid.removeWidget(widget)
-            if inline:
-                self._control_grid.addWidget(self._language_controls, 0, 0)
-                self._control_grid.addWidget(self._control_divider, 0, 1)
-                self._control_grid.addWidget(self._output_controls, 0, 2)
-                self._control_grid.addWidget(self._quick_options, 0, 3)
-                self._control_grid.addWidget(self._run_controls, 0, 4)
-                self._control_divider.setVisible(True)
-            elif controls_mode == 'narrow':
-                self._control_grid.addWidget(self._language_controls, 0, 0, 1, 5)
-                self._control_grid.addWidget(self._quick_options, 1, 0, 1, 3, Qt.AlignLeft)
-                self._control_grid.addWidget(self._run_controls, 1, 3, 1, 2, Qt.AlignRight)
-                self._control_grid.addWidget(self._output_controls, 2, 0, 1, 5)
-                self._control_divider.setVisible(False)
-            else:
-                self._control_grid.addWidget(self._language_controls, 0, 0, 1, 3)
-                self._control_grid.addWidget(self._quick_options, 0, 3, 1, 2, Qt.AlignRight)
-                self._control_grid.addWidget(self._output_controls, 1, 0, 1, 3)
-                self._control_grid.addWidget(self._run_controls, 1, 3, 1, 2, Qt.AlignRight)
-                self._control_divider.setVisible(False)
-            self._control_grid.setColumnStretch(1, 0)
-            self._control_grid.setColumnStretch(2, 1)
-        editing_preferences = self._pref_toggle.isChecked()
-        self._output_controls.setVisible(self.height() >= 580)
-        if not self._pref_animating or editing_preferences:
-            self.step_panel.setVisible((self.file_list.count() > 0 or self.worker is not None)
-                                       and not editing_preferences)
-        self._elapsed_label.setVisible(not compact and self.width() >= 1200)
-        self.step_panel.set_compact(compact)
+        compact = self.height() < 640
+        self._brand_title.setFont(brand_font(28 if self.width() < 960 else 34 if self.width() < 1180 else 38))
+        self._header_layout.setContentsMargins(12 if self.width() < 1120 else 20, 6, 12 if self.width() < 1120 else 20, 6)
+        self._nav_auto.setText(tr('自动处理'))
+        self._nav_editor.setText(tr('嵌字精修'))
+        show_settings = self.width() >= 960
+        show_output = self.width() >= 1060
+        self._settings_btn.setVisible(show_settings)
+        self._logs_btn.setVisible(show_settings)
+        self._output_btn.setVisible(show_output)
+        self._more_btn.setVisible(True)
+        if hasattr(self, '_more_settings_action'):
+            self._more_settings_action.setVisible(not show_settings)
+            self._more_logs_action.setVisible(not show_settings)
+            self._more_output_action.setVisible(not show_output)
+
+        if self._inspector_user_choice is None:
+            want_inspector = self.width() >= 980
+            if self._pref_toggle.isChecked() != want_inspector:
+                self._pref_toggle.blockSignals(True)
+                self._pref_toggle.setChecked(want_inspector)
+                self._pref_toggle.blockSignals(False)
+            self._settings_panel.setVisible(want_inspector)
+
+        self.step_panel.set_compact(True)
         self.preview_tabs.setVisible(True)
-        if not self._pref_animating or editing_preferences:
-            hide_log_for_preferences = editing_preferences and self.height() < 760
-            self._log_panel.setVisible(
-                self._log_toggle.isChecked() and not hide_log_for_preferences)
-            self._log_panel.setMaximumHeight(100 if compact else 16777215)
-        self._log_toggle.setToolTip(tr('独立展开或收起详细日志'))
-        margin = 12 if self.width() < 1180 else 20
-        self._work_layout.setContentsMargins(margin, 8 if compact else 14, margin, 12)
-        self._work_layout.setSpacing(4 if compact else 8)
-        self._queue_layout.setContentsMargins(16, 8, 16, 16)
-        self._queue_layout.setSpacing(8 if compact else 12)
-        self._file_selection_label.setVisible(not compact)
+        self._log_panel.setMaximumHeight(130 if compact else 280)
+        margin = 10 if self.width() < 1120 else 16
+        self._work_layout.setContentsMargins(margin, 6 if compact else 10, margin, 8)
+        self._work_layout.setSpacing(6)
+        self._queue_layout.setContentsMargins(12, 8, 12, 10)
+        self._queue_layout.setSpacing(6 if compact else 8)
         self._drop_hint.setVisible(not compact)
-        self._drop_title.setVisible(self.height() >= 580)
+        self._drop_title.setVisible(self.height() >= 560)
+        if hasattr(self, '_nav_underline') and hasattr(self, '_nav_sync_timer'):
+            self._nav_sync_timer.start()
+
+    def _sync_nav_underline(self) -> None:
+        if hasattr(self, '_nav_underline') and isValid(self._nav_underline):
+            self._nav_underline.sync_immediately()
+        if hasattr(self, '_preview_nav_underline') and isValid(self._preview_nav_underline):
+            self._preview_nav_underline.sync_immediately()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1835,7 +2033,7 @@ class MainWindow(QMainWindow):
             self._pref_retry.setVisible(True)
             return False
         self._pref_save_error = False
-        self._pref_status.setText(tr('已自动保存'))
+        self._pref_status.setText(tr('设置已自动保存'))
         self._pref_toggle.setText(tr('翻译偏好'))
         self._pref_toggle.setToolTip(tr('偏好已保存；展开状态会记住。'))
         self._pref_retry.setVisible(False)
@@ -1914,6 +2112,9 @@ class MainWindow(QMainWindow):
         self._log_panel.append(message)
         if message.startswith(("[失败]", "[严重错误]", "[失败堆栈]", "[ERROR]")):
             self.diagnostics.add_error(message)
+            if not self._log_toggle.isChecked():
+                self._unread_log_errors += 1
+                self._update_log_toggle_text()
         else:
             self.diagnostics.append(message)
         if self.tabs.currentWidget() is self.error_log_page:
@@ -1959,6 +2160,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._warmup_timer.stop()
+        self._nav_sync_timer.stop()
+        self._spinner_timer.stop()
+        self._complete_flash_timer.stop()
         if (self._pref_save_timer.isActive() or self._pref_save_error) and not self._save_translation_preferences():
             self._set_status(tr('偏好未保存，请重试'), 'error')
             event.ignore()
@@ -1989,10 +2193,11 @@ class MainWindow(QMainWindow):
         self.error_log_page.shutdown()
         self._log_panel.flush_all()
         self.editor_page.save_ui_state()
-        for key, splitter in (("queue", self.queue_splitter), ("previewLog", self.work_splitter)):
+        for key, splitter in (("queueColumns", self.queue_splitter), ("drawerLog", self.work_splitter)):
             self._ui_settings.setValue(f"ui/{key}", splitter.saveState())
-        self._ui_settings.setValue("ui/logVisible", self._log_toggle.isChecked())
-        self._ui_settings.setValue("ui/preferencesVisible", self._pref_toggle.isChecked())
+        self._ui_settings.setValue("ui/logDrawerVisible", self._log_toggle.isChecked())
+        if self._inspector_user_choice is not None:
+            self._ui_settings.setValue("ui/inspectorVisible", self._inspector_user_choice)
         self._star_prompt.dismiss()
         self.editor_page.shutdown_jobs()
         event.accept()
