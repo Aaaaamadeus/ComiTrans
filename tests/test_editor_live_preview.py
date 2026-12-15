@@ -863,6 +863,111 @@ class EditorLivePreviewTests(unittest.TestCase):
         canvas.hide()
         self.assertIsNone(canvas._region_drag)
 
+    def test_drag_resize_avoids_fade_layout_thrash_ghost_box_and_pixmap_detach(self):
+        from PySide6.QtCore import QObject
+        from comic_translate_core.restoration import save_original
+
+        class LayoutSpy(QObject):
+            def __init__(self):
+                super().__init__()
+                self.layout_requests = 0
+
+            def eventFilter(self, watched, event):
+                if event.type() == QEvent.LayoutRequest:
+                    self.layout_requests += 1
+                return False
+
+        for case in ('normal', 'restored_neighbor', 'empty_bubble'):
+            with self.subTest(case=case):
+                output, _ = self.page(f'flicker-{case}', two_blocks=(case == 'restored_neighbor'))
+                if case == 'restored_neighbor':
+                    save_original(output, Image.new('RGB', (600, 700), '#cccccc'))
+                elif case == 'empty_bubble':
+                    layout_path = self.root / 'output_layout' / f'flicker-{case}_layout.json'
+                    items = json.loads(layout_path.read_text(encoding='utf-8'))
+                    items[0]['text'] = ''
+                    layout_path.write_text(json.dumps(items, ensure_ascii=False), encoding='utf-8')
+                editor = self.canvas_editor(output)
+                if case == 'restored_neighbor':
+                    editor.items[1]['restore_original'] = True
+                QTest.qWait(220)
+                self.assertIsNone(editor.preview._scroll.graphicsEffect())
+
+                canvas = editor.preview._label
+                viewport = editor.preview._scroll.viewport()
+                spy = LayoutSpy()
+                viewport.installEventFilter(spy)
+                self.addCleanup(viewport.removeEventFilter, spy)
+
+                se = canvas._region_handles()['se']
+                QTest.mousePress(canvas, Qt.LeftButton, pos=se.toPoint())
+                self.assertIsNotNone(canvas._region_drag)
+                initial_key = None
+                for step in range(1, 5):
+                    pt = se + QPointF(step * 10, step * 12)
+                    QTest.mouseMove(canvas, pt.toPoint())
+                    # Immediately after move: no stale ghost box in regions.
+                    self.assertEqual(canvas.regions[0][1], canvas.region)
+                    self.assertIsNone(editor.preview._scroll.graphicsEffect())
+                    if step == 2:
+                        # Reset after the first render (which may create _rendered).
+                        spy.layout_requests = 0
+                        initial_key = editor.preview._original.cacheKey()
+                    self.wait_preview(editor)
+                    self.assertIsNone(editor.preview._scroll.graphicsEffect())
+                    self.assertEqual(canvas.regions[0][1], canvas.region)
+                if case in ('normal', 'empty_bubble'):
+                    self.assertEqual(spy.layout_requests, 0)
+                    # QPixmap serial (upper 32 bits) stays constant when painted in-place without detaching.
+                    self.assertEqual(editor.preview._original.cacheKey() >> 32, initial_key >> 32)
+                    self.assertIs(canvas._view_pixmap, editor.preview._original)
+                QTest.mouseRelease(canvas, Qt.LeftButton, pos=(se + QPointF(40, 48)).toPoint())
+
+    def test_continuous_strip_drag_updates_in_place_without_reloading_strip(self):
+        output, _ = self.page('strip-drag')
+        editor = self.canvas_editor(output)
+        editor._strip_toggle.setChecked(True)
+        QTest.qWait(220)
+        editor.apply_changes()
+        QTest.qWait(40)
+        canvas = editor.preview._label
+        se = canvas._region_handles()['se']
+        QTest.mousePress(canvas, Qt.LeftButton, pos=se.toPoint())
+        with patch.object(editor.preview, '_load_visible', wraps=editor.preview._load_visible) as load_vis, \
+             patch.object(editor.preview._thumbnail_loader, 'request', wraps=editor.preview._thumbnail_loader.request) as thumb_req:
+            for step in range(1, 4):
+                pt = se + QPointF(step * 10, step * 10)
+                QTest.mouseMove(canvas, pt.toPoint())
+                self.wait_preview(editor)
+            self.assertEqual(load_vis.call_count, 0)
+            self.assertEqual(thumb_req.call_count, 0)
+        QTest.mouseRelease(canvas, Qt.LeftButton, pos=(se + QPointF(30, 30)).toPoint())
+        self.assertIsNotNone(self.ink_box(editor._rendered))
+
+    def test_spinbox_resize_skips_select_pulse_while_block_switch_pulses(self):
+        from comic_translate_desktop.ui.motion import reduced_motion, set_reduced_motion
+        previous_motion = reduced_motion()
+        set_reduced_motion(False)
+        self.addCleanup(set_reduced_motion, previous_motion)
+
+        output, _ = self.page('spinbox-pulse', two_blocks=True)
+        editor = self.canvas_editor(output)
+        QTest.qWait(300)
+        canvas = editor.preview._label
+        canvas._select_pulse_until = 0
+
+        editor._mask_width.setValue(editor._mask_width.value() + 20)
+        editor._mask_height.setValue(editor._mask_height.value() + 15)
+        editor._offset_x.setValue(editor._offset_x.value() + 5)
+        editor._offset_y.setValue(editor._offset_y.value() - 5)
+        self.wait_preview(editor)
+        self.assertEqual(canvas.region, tuple(editor._mask_box(editor.items[0])))
+        self.assertEqual(canvas._select_pulse_until, 0)
+
+        editor.block_list.setCurrentRow(1)
+        self.app.processEvents()
+        self.assertGreater(canvas._select_pulse_until, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

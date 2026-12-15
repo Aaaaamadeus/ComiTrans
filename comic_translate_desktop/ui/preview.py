@@ -174,10 +174,16 @@ class PageCanvas(QLabel):
         self.update()
 
     def set_regions(self, regions, visible=True):
-        self.regions = list(regions or ())
-        self.regions_visible = bool(visible)
-        self._hover_index = -1
-        self._hover_strength = 0.0
+        new_regions = list(regions or ())
+        new_visible = bool(visible)
+        if new_regions == self.regions and new_visible == self.regions_visible:
+            return
+        self.regions = new_regions
+        self.regions_visible = new_visible
+        if (self._region_drag is not None or not new_visible
+                or self._hover_index not in {index for index, _ in new_regions}):
+            self._hover_index = -1
+            self._hover_strength = 0.0
         self.update()
 
     def set_view(self, pixmap, scale, viewport):
@@ -185,9 +191,11 @@ class PageCanvas(QLabel):
         self._view_pixmap = pixmap
         self._view_scale = max(0.01, float(scale))
         self.image_size = pixmap.size()
-        self.setMinimumSize(0, 0)
-        self.setFixedSize(max(viewport.width(), round(pixmap.width() * self._view_scale)),
-                          max(viewport.height(), round(pixmap.height() * self._view_scale)))
+        target = QSize(max(viewport.width(), round(pixmap.width() * self._view_scale)),
+                       max(viewport.height(), round(pixmap.height() * self._view_scale)))
+        if (self.size() != target or self.minimumSize() != target
+                or self.maximumSize() != target):
+            self.setFixedSize(target)
         self.update()
 
     def clear_view(self):
@@ -900,6 +908,7 @@ class ImagePreview(QWidget):
         self._color_picking = False
         self._suppress_context_until = 0.0
         self._retouch_tools = (False, 0, False, False, False)
+        self._selected_regions = set()
         self._brush_overlay = None
         self._paint_ink = None
         self._original_overlay = (None, 0)
@@ -1159,32 +1168,56 @@ class ImagePreview(QWidget):
         except Exception as exc:
             self.clear(tr('无法预览：{_0}', _0=exc))
 
-    def set_pixmap(self, pixmap):
+    def set_pixmap(self, pixmap, *, animate=True):
+        was_scroll = self._stack.currentWidget() is self._scroll and not self._original.isNull()
         self._original = pixmap
         self._label.image_size = pixmap.size()
         if pixmap.isNull():
             self.clear(tr('无法读取图片'))
             return
         self._stack.setCurrentWidget(self._scroll)
-        self._label.clear()
+        displayed = self._label.pixmap()
+        if displayed is not None and not displayed.isNull():
+            self._label.clear()
         self._update_scaled()
-        fade_in(self._scroll)
+        if animate and not was_scroll:
+            fade_in(self._scroll)
+        elif not animate and self._scroll.graphicsEffect() is not None:
+            fade_in(self._scroll, 0)
 
     def update_regions(self, image, regions):
         from PIL.ImageQt import ImageQt
-        if not regions:
+        if not regions or self._original.isNull():
             return
+        view_shared = (self._label._view_pixmap is not None
+                       and self._label._view_pixmap.cacheKey() == self._original.cacheKey())
         displayed = self._label.pixmap()
-        if displayed is not None and displayed.cacheKey() == self._original.cacheKey():
-            self._label.clear()
+        label_shared = (displayed is not None and not displayed.isNull()
+                        and displayed.cacheKey() == self._original.cacheKey())
         del displayed
-        painter = QPainter(self._original)
+        if view_shared:
+            self._label._view_pixmap = None
+        if label_shared:
+            prev_updates = self._label.updatesEnabled()
+            self._label.setUpdatesEnabled(False)
+            self._label.clear()
         try:
-            for box in regions:
-                painter.drawImage(box[0], box[1], ImageQt(image.crop(box)))
+            painter = QPainter(self._original)
+            try:
+                for box in regions:
+                    painter.drawImage(box[0], box[1], ImageQt(image.crop(box)))
+            finally:
+                painter.end()
         finally:
-            painter.end()
-        self._update_scaled()
+            if view_shared:
+                self._label._view_pixmap = self._original
+            if label_shared:
+                self._label.setPixmap(self._original)
+                self._label.setUpdatesEnabled(prev_updates)
+        if getattr(self, '_continuous', False) and label_shared:
+            self._label.update()
+        else:
+            self._update_scaled()
 
     def clear(self, text=tr('等待预览')):
         self.cancel_color_picking()
@@ -1323,32 +1356,41 @@ class ImagePreview(QWidget):
         self._label.set_regions(regions, visible)
 
     def set_selected_regions(self, indices):
-        self._selected_regions = set(indices)
+        new_selected = set(indices)
+        if new_selected == getattr(self, '_selected_regions', None) and self._label.selected_indices == new_selected:
+            return
+        self._selected_regions = new_selected
         self._label.selected_indices = self._selected_regions
         self._label.update()
 
-    def set_region(self, box=None, *, editable=False):
+    def set_region(self, box=None, *, editable=False, pulse=True):
         """Canvas-only selection guide; never alter the rendered/exported pixels."""
         prev_box = self._label.region
+        prev_editable = self._label.region_editable
         new_box = tuple(box) if box is not None else None
         self._label.region = new_box
         self._label.region_editable = editable and box is not None
         self._update_canvas_focus()
-        self._label.setToolTip(tr(tr('拖动边角调整蒙版大小，框内拖动位置；Esc 恢复本次拖动前的范围')
-                               if self._label.region_editable else ''))
+        tip = (tr('拖动边角调整蒙版大小，框内拖动位置；Esc 恢复本次拖动前的范围')
+               if self._label.region_editable else '')
+        if self._label.toolTip() != tip:
+            self._label.setToolTip(tip)
         if (not self._label.region_editable and not self._label.region_creation
                 and not self._label.bubble_creation and not self._label.brush_diameter
                 and not self._label.lasso_tool):
             self.cancel_region_drag()
-        if new_box is not None and new_box != prev_box and self._label._region_drag is None:
+        if pulse and new_box is not None and new_box != prev_box and self._label._region_drag is None:
             self._label.trigger_select_pulse()
-        self._label.update()
+        if new_box != prev_box or self._label.region_editable != prev_editable:
+            self._label.update()
 
     def _update_canvas_focus(self):
-        self._label.setFocusPolicy(Qt.StrongFocus if (
+        policy = (Qt.StrongFocus if (
             self._label.region_editable or self._label.region_creation or self._label.bubble_creation
             or self._label.text_tool or self._label.brush_diameter or self._label.wand_tool
             or self._label.lasso_tool or self._label.style_brush or self._color_picking) else Qt.NoFocus)
+        if self._label.focusPolicy() != policy:
+            self._label.setFocusPolicy(policy)
 
     def cancel_region_drag(self):
         self._label.cancel_region_drag()

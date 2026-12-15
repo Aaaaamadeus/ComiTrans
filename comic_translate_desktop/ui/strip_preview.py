@@ -166,7 +166,7 @@ class StripPreview(ImagePreview):
         self.set_region(region, editable=editable)
         self._apply_regions()
         if not self._original.isNull():
-            self.set_pixmap(self._original)
+            self.set_pixmap(self._original, animate=False)
         if enabled:
             self.reveal_active()
         else:
@@ -215,14 +215,23 @@ class StripPreview(ImagePreview):
         if self._continuous:
             self.reveal_active()
 
-    def set_pixmap(self, pixmap):
+    def set_pixmap(self, pixmap, *, animate=True):
         if self._continuous and not pixmap.isNull():
+            entry = self._pages.get(self._active_path)
+            if (self._stack.currentWidget() is self._strip_scroll
+                    and entry is not None and entry[0] is self._label
+                    and entry[1] == pixmap.size() and self._label.isVisible()):
+                self._original = pixmap
+                self._label.image_size = pixmap.size()
+                self._label.setPixmap(pixmap)
+                self._label.update()
+                return
             self._original = pixmap
             self._label.image_size = pixmap.size()
             self._stack.setCurrentWidget(self._strip_scroll)
             self._update_scaled()
         else:
-            super().set_pixmap(pixmap)
+            super().set_pixmap(pixmap, animate=animate)
 
     def reveal_active(self):
         if self._active_path:

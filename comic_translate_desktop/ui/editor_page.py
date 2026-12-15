@@ -201,6 +201,7 @@ class EditorPage(QWidget):
         self._edit_revision = 0
         self._text_dialog = None
         self._preview_dirty = False
+        self._full_render_needed = False
         self._layer_cache = {}
         self._font_typesetters = {}
         self._preview_timer = QTimer(self)
@@ -220,6 +221,7 @@ class EditorPage(QWidget):
 
     def _init_typesetter(self):
         self._layer_cache.clear()
+        self._full_render_needed = True
         self._font_typesetters.clear()
         if str(MAIN_DIR) not in sys.path:
             sys.path.insert(0, str(MAIN_DIR))
@@ -2376,6 +2378,7 @@ class EditorPage(QWidget):
         self._page_watermark_enabled = None
         self._sync_watermark_button(False)
         self._preview_dirty = False
+        self._full_render_needed = False
         self._layer_cache.clear()
         self.block_list.clear()
         self._refresh_block_counter()
@@ -2615,6 +2618,7 @@ class EditorPage(QWidget):
         self._cleaned_image = None
         self._original_image = None
         self._preview_dirty = False
+        self._full_render_needed = False
         self.preview.set_region(None)
         self._layer_cache.clear()
         self.block_list.clear()
@@ -2687,9 +2691,15 @@ class EditorPage(QWidget):
         row = self.block_list.item(index)
         if row is None or not 0 <= index < len(self.items):
             return
-        row.setText(self._block_label(index))
-        row.setData(Qt.UserRole + 2, self._block_payload(index))
-        row.setToolTip(str(self.items[index].get('text', '')))
+        label = self._block_label(index)
+        if row.text() != label:
+            row.setText(label)
+        payload = self._block_payload(index)
+        if row.data(Qt.UserRole + 2) != payload:
+            row.setData(Qt.UserRole + 2, payload)
+        tip = str(self.items[index].get('text', ''))
+        if row.toolTip() != tip:
+            row.setToolTip(tip)
 
     def _get_original_image(self):
         if self._original_image is None:
@@ -2744,6 +2754,7 @@ class EditorPage(QWidget):
                 self._toggle_original_comparison(True)
             self._update_repair_controls()
             self._layer_cache.clear()
+            self._full_render_needed = True
             if any(item.get('restore_original') for item in self.items):
                 self._dirty = self._preview_dirty = True
                 self._edit_revision += 1
@@ -2836,6 +2847,7 @@ class EditorPage(QWidget):
             box, pixels = state.pixels
             self._cleaned_image.paste(pixels, box)
             self._layer_cache.clear()
+            self._full_render_needed = True
         if state.repairs is not None:
             state.repairs.apply(self._repair_history, self._repair_redo)
         if state.styles is not None:
@@ -2888,7 +2900,9 @@ class EditorPage(QWidget):
         self._dirty = True
         self._row_dirty = self._row_dirty or properties
         self._preview_dirty = True
-        self._status.setText(tr('● 未保存修改 · {_0}', _0=self.output_path.name))
+        status = tr('● 未保存修改 · {_0}', _0=self.output_path.name)
+        if self._status.text() != status:
+            self._status.setText(status)
         self._refresh_page_dirty_label()
         self._update_edit_history_actions()
 
@@ -2897,7 +2911,9 @@ class EditorPage(QWidget):
         self._dirty = True
         self._preview_dirty = True
         if self.output_path is not None:
-            self._status.setText(tr('● 未保存修改 · {_0}', _0=self.output_path.name))
+            status = tr('● 未保存修改 · {_0}', _0=self.output_path.name)
+            if self._status.text() != status:
+                self._status.setText(status)
         self._refresh_page_dirty_label()
         self._update_edit_history_actions()
 
@@ -3066,34 +3082,46 @@ class EditorPage(QWidget):
         left, top = round(center_x) - width // 2, round(center_y) - height // 2
         return [left, top, left + width, top + height]
 
-    def _update_region_guide(self):
+    def _update_region_guide(self, *, pulse=False):
         masked = self._paint_tool.isChecked() or any(tool.isChecked() for tool in self._mask_tools)
         rectangular = any(tool.isChecked() for tool in self._rectangle_tools)
         has_selection = self._repair_box is not None
         self.preview.set_selected_regions(self.selected_blocks())
+        box = None
+        restored = False
+        if not (rectangular or masked or has_selection) and 0 <= self._loaded_row < len(self.items):
+            item = self.items[self._loaded_row]
+            restored = bool(item.get('restore_original'))
+            if restored:
+                box = list(item['box'][:4])
+                label_text = tr('原图区域：{_0}', _0=', '.join(map(str, box)))
+            else:
+                box = self._mask_box(item, width=self._mask_width.value(),
+                                     height=self._mask_height.value(), offset_x=self._offset_x.value(),
+                                     offset_y=self._offset_y.value())
+                label_text = tr('蒙版区域：') + ', '.join(map(str, box))
+            if self._box_label.text() != label_text:
+                self._box_label.setText(label_text)
+        regions = [
+            (index, tuple(box) if (not (rectangular or masked or has_selection)
+                                   and index == self._loaded_row and box is not None)
+             else tuple(self._mask_box(item)))
+            for index, item in enumerate(self.items)
+        ]
         self.preview.set_regions(
-            [(index, tuple(self._mask_box(item))) for index, item in enumerate(self.items)],
+            regions,
             visible=self._show_mask.isChecked() and not (rectangular or masked))
         if rectangular or (has_selection and self._repair_mask is None):
-            self.preview.set_region(self._repair_box, editable=rectangular and has_selection)
+            self.preview.set_region(self._repair_box, editable=rectangular and has_selection, pulse=pulse)
             return
         if masked or has_selection:
-            self.preview.set_region(None)
+            self.preview.set_region(None, pulse=pulse)
             return
-        box = None
-        if 0 <= self._loaded_row < len(self.items):
-            box = self._mask_box(self.items[self._loaded_row], width=self._mask_width.value(),
-                                 height=self._mask_height.value(), offset_x=self._offset_x.value(),
-                                 offset_y=self._offset_y.value())
-            self._box_label.setText(tr(tr('蒙版区域：') + ', '.join(map(str, box))))
-        restored = 0 <= self._loaded_row < len(self.items) and self.items[self._loaded_row].get('restore_original')
-        if restored:
-            box = list(self.items[self._loaded_row]['box'][:4])
-            self._box_label.setText(tr('原图区域：{_0}', _0=', '.join(map(str, box))))
         self.preview.set_region(box if self._show_mask.isChecked() else None,
                                 editable=box is not None and not restored
                                 and not self._style_brush_btn.isChecked()
-                                and not self._zoom_tool_btn.isChecked())
+                                and not self._zoom_tool_btn.isChecked(),
+                                pulse=pulse)
 
     def _set_current_block(self, row):
         if not 0 <= row < self.block_list.count():
@@ -3489,7 +3517,7 @@ class EditorPage(QWidget):
         box = self._mask_box(item)
         self._mask_width.setValue(box[2] - box[0])
         self._mask_height.setValue(box[3] - box[1])
-        self._update_region_guide()
+        self._update_region_guide(pulse=True)
         self._update_advanced_style_badge()
         self._set_editable(True)
         if self._text_dialog is not None and self._text_dialog.isVisible():
@@ -3989,6 +4017,7 @@ class EditorPage(QWidget):
             PageEdit(pixels=(box, self._cleaned_image.crop(box)),
                      repairs=RepairHistoryEdit(add_applied=(entry,), remove_redo=len(previous_redo))))
         self._layer_cache.clear()
+        self._full_render_needed = True
         self._dirty = self._preview_dirty = True
         self._refresh_page_dirty_label()
         self._update_repair_controls()
@@ -4055,6 +4084,7 @@ class EditorPage(QWidget):
         destination.append(entry)
         self._cleaned_image.paste(pixels, box)
         self._layer_cache.clear()
+        self._full_render_needed = True
         self._dirty = redo or was_dirty or revision != self._edit_revision
         if redo:
             before = RepairHistoryEdit(remove_applied=1, add_redo=(previous,))
@@ -4075,7 +4105,9 @@ class EditorPage(QWidget):
         item = self._page_items.get(str(self.output_path))
         if item is not None:
             label = item.data(Qt.UserRole + 1)
-            item.setText(tr('● 未保存\n{_0}', _0=label) if self._dirty else label)
+            text = tr('● 未保存\n{_0}', _0=label) if self._dirty else label
+            if item.text() != text:
+                item.setText(text)
 
     @staticmethod
     def _draw_lettering(image, item, typesetter, box, size):
@@ -4098,7 +4130,7 @@ class EditorPage(QWidget):
         image = self._cleaned_image
         prior = getattr(self, '_render_layers', {})
         signatures, layers, changed = {}, [], []
-        full = self._rendered is None or not self._layer_cache
+        full = self._rendered is None or self._full_render_needed or (not self._layer_cache and bool(prior))
         mode = (self._effective_watermark_enabled(),
                 tuple((i, bool(item.get('restore_original'))) for i, item in enumerate(self.items)))
         # Restored-region protection depends on neighboring bubble geometry as well as glyph bounds.
@@ -4151,9 +4183,10 @@ class EditorPage(QWidget):
         self._rendered = image
         self._render_layers, self._render_mode = signatures, mode
         self._last_render_regions = regions
+        self._full_render_needed = False
         if full or self.preview._original.isNull():
             from PIL.ImageQt import ImageQt
-            self.preview.set_pixmap(QPixmap.fromImage(ImageQt(image)))
+            self.preview.set_pixmap(QPixmap.fromImage(ImageQt(image)), animate=False)
         else:
             self.preview.update_regions(image, regions)
         if 0 <= self._loaded_row < len(self.items):
