@@ -368,7 +368,7 @@ QListWidget#catalogList::item { border-radius: 6px; padding: 8px 10px; border: n
 QListWidget#catalogList::item:selected { background: @muted; color: @ink; border-left: 3px solid @ink; }
 QListWidget#catalogList::item:hover:!selected { background: @workspace; }
 QFrame#editorToolbar { border-bottom: 1px solid @rule; }
-QFrame#favoriteFontsBar, QFrame#canvasToolBar { background: @workspace; border: 1px solid @rule; border-radius: 10px; }
+QFrame#favoriteFontsBar, QFrame#canvasToolBar, QFrame#formatPainterPanel { background: @workspace; border: 1px solid @rule; border-radius: 10px; }
 QFrame#toolbarDivider { background: @rule; border: none; }
 QFrame#editorSidebar, QFrame#editorInspector { background: @workspace; border: 1px solid @rule; border-radius: 12px; }
 QFrame#editorSidebar QFrame#editorPanel, QFrame#editorInspector QFrame#editorPanel { background: @workspace; }

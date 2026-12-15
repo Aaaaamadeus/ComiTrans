@@ -100,6 +100,7 @@ class PageCanvas(QLabel):
         self.rectangle_restore_allowed = True
         self.bubble_creation = False
         self.text_tool = False
+        self.style_brush = False
         self.brush_diameter = 0
         self.brush_overlay = None
         self.paint_ink = None
@@ -299,12 +300,12 @@ class PageCanvas(QLabel):
         self.unsetCursor()
         self.update()
 
-    def set_retouch_tools(self, text, brush_diameter, wand=False, lasso=False):
-        if (text, brush_diameter, wand, lasso) != (
-                self.text_tool, self.brush_diameter, self.wand_tool, self.lasso_tool):
+    def set_retouch_tools(self, text, brush_diameter, wand=False, lasso=False, style_brush=False):
+        if (text, brush_diameter, wand, lasso, style_brush) != (
+                self.text_tool, self.brush_diameter, self.wand_tool, self.lasso_tool, self.style_brush):
             self.cancel_region_drag()
             self.text_tool, self.brush_diameter = text, brush_diameter
-            self.wand_tool, self.lasso_tool = wand, lasso
+            self.wand_tool, self.lasso_tool, self.style_brush = wand, lasso, style_brush
 
     def _image_point(self, position, *, pixel=False):
         page = self.page_rect()
@@ -370,7 +371,8 @@ class PageCanvas(QLabel):
                 event.accept()
                 return
         hit = self._region_hit(event.position())
-        if (event.button() == Qt.LeftButton and not self.region_creation and not self.bubble_creation
+        if (self.style_brush and event.button() == Qt.LeftButton
+                and not self.region_creation and not self.bubble_creation
                 and self.page_rect().contains(event.position())):
             if event.modifiers() & Qt.ShiftModifier:
                 self._selection_start = QPointF(event.position())
@@ -414,6 +416,16 @@ class PageCanvas(QLabel):
             if index is not None:
                 self.setFocus(Qt.MouseFocusReason)
                 self.region_clicked.emit(index)
+                if (self.region_editable and not self.style_brush
+                        and not self.bubble_creation and self.region is not None):
+                    new_hit = self._region_hit(event.position())
+                    if new_hit is not None:
+                        self._region_drag = (new_hit, QPointF(event.position()), tuple(self.region))
+                        self.grabMouse()
+                        if new_hit == 'move':
+                            self.setCursor(Qt.ClosedHandCursor)
+                        else:
+                            self._region_cursor(new_hit)
                 event.accept()
                 return
         super().mousePressEvent(event)
@@ -556,12 +568,13 @@ class PageCanvas(QLabel):
                 self.bubble_created.emit(created)
                 event.accept()
                 return
+            changed = self.region != drag[2]
             self.cancel_region_drag()
             self._region_cursor(self._region_hit(event.position()))
             if self.region_creation:
-                if self.region is not None and self.region != drag[2]:
+                if self.region is not None and changed:
                     self.rectangle_selected.emit()
-            else:
+            elif changed:
                 self.region_edit_finished.emit()
             event.accept()
             return
@@ -605,7 +618,7 @@ class PageCanvas(QLabel):
             return
         if event.key() == Qt.Key_Escape and (
                 self.brush_diameter or self.text_tool or self.region_creation or self.wand_tool
-                or self.bubble_creation or self.lasso_tool):
+                or self.bubble_creation or self.lasso_tool or self.style_brush):
             self.retouch_canceled.emit()
             event.accept()
             return
@@ -886,7 +899,7 @@ class ImagePreview(QWidget):
         self._zoom_tool = False
         self._color_picking = False
         self._suppress_context_until = 0.0
-        self._retouch_tools = (False, 0, False, False)
+        self._retouch_tools = (False, 0, False, False, False)
         self._brush_overlay = None
         self._paint_ink = None
         self._original_overlay = (None, 0)
@@ -990,8 +1003,8 @@ class ImagePreview(QWidget):
         label.background_history_requested.connect(self.background_history_requested)
         label.retouch_canceled.connect(self.retouch_canceled)
 
-    def set_retouch_tools(self, *, text=False, brush_diameter=0, wand=False, lasso=False):
-        state = (text, brush_diameter, wand, lasso)
+    def set_retouch_tools(self, *, text=False, brush_diameter=0, wand=False, lasso=False, style_brush=False):
+        state = (text, brush_diameter, wand, lasso, style_brush)
         if self._retouch_tools == state:
             return
         self._retouch_tools = state
@@ -1077,6 +1090,7 @@ class ImagePreview(QWidget):
                 self._label.mousePressEvent(event)
                 return True
             if watched is self._label and (self._label.region_creation or self._label.wand_tool or self._label.lasso_tool
+                                           or self._label.style_brush
                                            or (self._label.text_tool and not self._space_pan)
                                            or self._label._region_hit(event.position()) is not None):
                 return super().eventFilter(watched, event)
@@ -1334,7 +1348,7 @@ class ImagePreview(QWidget):
         self._label.setFocusPolicy(Qt.StrongFocus if (
             self._label.region_editable or self._label.region_creation or self._label.bubble_creation
             or self._label.text_tool or self._label.brush_diameter or self._label.wand_tool
-            or self._label.lasso_tool or self._color_picking) else Qt.NoFocus)
+            or self._label.lasso_tool or self._label.style_brush or self._color_picking) else Qt.NoFocus)
 
     def cancel_region_drag(self):
         self._label.cancel_region_drag()

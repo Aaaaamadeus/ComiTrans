@@ -160,6 +160,23 @@ class EditorUiRedesignTests(unittest.TestCase):
         self.assertEqual(set(rows.values()), {2})
         self.assertIs(editor._fill_menu_btn.parentWidget(), editor._color_controls)
 
+    def _assert_format_painter_panel(self, editor):
+        editor._retouch_icon_buttons['format-painter'].click()
+        self.app.processEvents()
+        panel = editor._format_painter_panel
+        self.assertTrue(panel.isVisible())
+        canvas_frame = editor.preview.parentWidget()
+        self.assertTrue(canvas_frame.rect().contains(panel.geometry()), (panel.geometry(), canvas_frame.rect()))
+        for child in (*editor._format_option_checks.values(), editor._format_resample_btn, editor._format_undo_btn, editor._format_collapse_btn):
+            self.assertTrue(child.isVisibleTo(panel))
+            mapped = QRect(child.mapTo(panel, child.rect().topLeft()), child.size())
+            self.assertTrue(panel.rect().contains(mapped), (child.text(), mapped, panel.rect()))
+        editor._format_collapse_btn.click()
+        self.app.processEvents()
+        self.assertFalse(panel.isVisible())
+        editor._brush_cancel_btn.click()
+        self.app.processEvents()
+
     def test_retouch_tools_are_exclusive_and_favorites_can_reopen(self):
         window = self._make_window(1024, 720)
         window._nav_editor.click()
@@ -213,6 +230,7 @@ class EditorUiRedesignTests(unittest.TestCase):
         src_rect = editor._source_toggle.geometry()
         inp_rect = editor._text_input.geometry()
         self.assertFalse(src_rect.intersects(inp_rect))
+        self._assert_format_painter_panel(editor)
 
         editor._inspector_tabs.setCurrentIndex(1)
         editor._advanced_style_toggle.setChecked(True)
@@ -434,6 +452,7 @@ class EditorUiRedesignTests(unittest.TestCase):
                             self.assertTrue(toolbar.rect().contains(mapped), (lang, width, mapped, toolbar.rect()))
 
                         self._assert_canvas_rail(editor)
+                        self._assert_format_painter_panel(editor)
 
                         for btn in (editor._line_break_btn, editor._expand_btn):
                             self.assertTrue(btn.isVisible(), (lang, width, btn.text()))

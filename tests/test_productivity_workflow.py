@@ -16,8 +16,9 @@ from PySide6.QtWidgets import QApplication, QTableWidgetItem, QMenu
 from comic_translate_desktop import config
 from comic_translate_desktop.desktop_translation import DesktopTranslationMixin
 from comic_translate_desktop.productivity import (
-    UsageMeter, usage_cost, trial_projection, desktop_translation_config,
-    terminology_projects, lettering_style, apply_lettering_style)
+    FORMAT_PAINTER_GROUPS, STYLE_DEFAULTS, UsageMeter, usage_cost, trial_projection,
+    desktop_translation_config, terminology_projects, lettering_style, apply_lettering_style,
+    filter_lettering_style)
 from comic_translate_desktop.ui.editor_page import EditorPage
 from comic_translate_desktop.ui.main_window import MainWindow
 from comic_translate_desktop.ui.workflow_dialogs import TerminologyDialog, UsageDialog
@@ -86,6 +87,24 @@ class ProductivityDataTests(unittest.TestCase):
         self.assertFalse(apply_lettering_style(target, dict(font_size=60)))
         self.assertEqual(target, before)
 
+    def test_format_painter_groups_cover_all_style_keys_and_filter_accurately(self):
+        grouped_keys = {key for _gid, _label, keys in FORMAT_PAINTER_GROUPS for key in keys}
+        self.assertEqual(grouped_keys, set(STYLE_DEFAULTS))
+        source = lettering_style(dict(
+            style='sfx', font_reference='user_fonts/custom.ttf', font_size=32,
+            direction=0, text_effect='hollow', text_color='#112233',
+            vertical_alignment='top', text_scale_x=1.25, text_scale_y=0.9,
+            text_rotation=-12.5, outline_width=3.5,
+        ))
+        self.assertEqual(filter_lettering_style(source, {'font', 'font_size'}), {
+            'style': 'sfx', 'font_reference': 'user_fonts/custom.ttf', 'font_size': 32,
+        })
+        self.assertEqual(filter_lettering_style(source, {'text_scale', 'text_rotation'}), {
+            'text_scale_x': 1.25, 'text_scale_y': 0.9, 'text_rotation': -12.5,
+        })
+        self.assertEqual(filter_lettering_style(source, set()), {})
+        self.assertEqual(filter_lettering_style(None, {'font'}), {})
+
 
 class ProductivityUiTests(unittest.TestCase):
     @classmethod
@@ -115,25 +134,69 @@ class ProductivityUiTests(unittest.TestCase):
         self.addCleanup(editor_fixtures.EditorLivePreviewTests.destroy_editor, editor)
         return editor, output, layout
 
-    def test_multiselect_changes_only_the_edited_attribute_and_survives_save_reload(self):
+    def test_clicking_without_format_painter_keeps_single_selection_and_allows_immediate_resize_drag(self):
         editor, output, layout = self.editor()
+        editor.resize(1280, 800)
+        editor.show()
+        self.app.processEvents()
+        self.assertFalse(editor._block_list_toggle.isChecked())
+        self.assertFalse(editor.block_list.isVisible())
         original = deepcopy(editor.items)
-        editor._select_blocks([0, 1])
+        canvas = editor.preview._label
+
+        def canvas_point(x, y):
+            page_rect = canvas.page_rect()
+            return (page_rect.topLeft() + QPointF(
+                x * page_rect.width() / canvas.image_size.width(),
+                y * page_rect.height() / canvas.image_size.height(),
+            )).toPoint()
+
+        box1 = editor._mask_box(editor.items[1])
+        c1 = canvas_point((box1[0] + box1[2]) / 2, (box1[1] + box1[3]) / 2)
+        QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, c1)
+        self.app.processEvents()
+        self.assertEqual(editor.selected_blocks(), [1])
+        self.assertEqual(editor._loaded_row, 1)
+        self.assertTrue(canvas.region_editable)
+        self.assertFalse(editor._dirty)
+
+        # Ctrl+click and Shift+drag never multi-select or unify formats without Format Painter.
+        box0 = editor._mask_box(editor.items[0])
+        c0 = canvas_point((box0[0] + box0[2]) / 2, (box0[1] + box0[3]) / 2)
+        QTest.mouseClick(canvas, Qt.LeftButton, Qt.ControlModifier, c0)
+        self.app.processEvents()
+        self.assertEqual(editor.selected_blocks(), [0])
+        self.assertEqual(editor._loaded_row, 0)
+        self.assertTrue(canvas.region_editable)
+
+        start = canvas_point(box0[0] - 5, box0[1] - 5)
+        end = canvas_point(box1[2] + 5, box1[3] + 5)
+        QTest.mousePress(canvas, Qt.LeftButton, Qt.ShiftModifier, start)
+        QTest.mouseMove(canvas, end)
+        QTest.mouseRelease(canvas, Qt.LeftButton, Qt.ShiftModifier, end)
+        self.app.processEvents()
+        self.assertEqual(editor.selected_blocks(), [0])
+
         editor._outline_width.setValue(4)
         self.assertTrue(editor.apply_changes())
-        for row, item in enumerate(editor.items):
-            self.assertEqual(item['outline_width'], 4)
-            for key in ('text', 'source_text', 'box', 'mask_box'):
-                self.assertEqual(item[key], original[row][key])
-        self.assertEqual(editor.items[1]['font_size'], 20)
-        # Text edits remain local even while several bubbles are selected.
-        editor._text_input.setPlainText('只改这一个气泡')
-        editor.apply_changes()
-        self.assertEqual(editor.items[1]['text'], original[1]['text'])
+        self.assertEqual(editor.items[0]['outline_width'], 4)
+        self.assertIsNone(editor.items[1].get('outline_width'))
+        self.assertEqual(editor.items[1]['font_size'], original[1]['font_size'])
+
+        # Click an unselected bubble and drag in one continuous gesture to move it immediately.
+        drag_start = canvas_point((box1[0] + box1[2]) / 2, (box1[1] + box1[3]) / 2)
+        drag_end = canvas_point((box1[0] + box1[2]) / 2 + 20, (box1[1] + box1[3]) / 2 + 15)
+        QTest.mousePress(canvas, Qt.LeftButton, Qt.NoModifier, drag_start)
+        QTest.mouseMove(canvas, drag_end)
+        QTest.mouseRelease(canvas, Qt.LeftButton, Qt.NoModifier, drag_end)
+        self.app.processEvents()
+        self.assertEqual(editor.selected_blocks(), [1])
+        self.assertNotEqual(editor._mask_box(editor.items[1]), box1)
+        self.assertTrue(editor._dirty)
         self.assertTrue(editor.save_image())
         saved = json.loads(layout.read_text(encoding='utf-8'))
-        self.assertEqual([item['outline_width'] for item in saved], [4, 4])
-        self.assertEqual(saved[1]['text'], original[1]['text'])
+        self.assertEqual(saved[0]['outline_width'], 4)
+        self.assertIsNone(saved[1].get('outline_width'))
 
     def test_brush_undo_preserves_text_and_next_page_clears_undo(self):
         editor, _, _ = self.editor()
@@ -155,27 +218,107 @@ class ProductivityUiTests(unittest.TestCase):
         self.assertTrue(editor.load_page(second))
         self.assertFalse(editor.undo_style())
 
-    def test_selection_overlay_does_not_change_export_pixels_and_ctrl_click_toggles(self):
+    def test_format_painter_selective_groups_persistence_and_canvas_brushing(self):
         editor, _, _ = self.editor()
+        editor.items[0].update(
+            style='sfx', font_size=30, direction=1, text_effect='hollow',
+            text_color='#ff2244', vertical_alignment='top',
+            text_scale_x=1.3, text_scale_y=0.85, text_rotation=15.0, outline_width=3.0,
+        )
+        editor.items[1].update(
+            style='dialogue', font_size=18, direction=0, text_effect='auto',
+            text_color='#001122', vertical_alignment='bottom',
+            text_scale_x=1.0, text_scale_y=1.0, text_rotation=0.0, outline_width=None,
+        )
+        editor._load_properties(0)
         editor.resize(1440, 900)
         editor.show()
         self.app.processEvents()
         self.assertTrue(editor.apply_changes())
-        before = editor._rendered.copy()
-        editor._show_mask.setChecked(True)
+        before_render = editor._rendered.copy()
+
+        # Enable Format Painter from the left toolbar: auto-samples and expands options bar.
+        editor._retouch_icon_buttons['format-painter'].click()
+        self.app.processEvents()
+        self.assertTrue(editor._style_brush_btn.isChecked())
+        self.assertTrue(editor._format_painter_action.isChecked())
+        self.assertTrue(editor._format_painter_panel.isVisible())
+        self.assertTrue(editor._format_options_btn.isChecked())
         canvas = editor.preview._label
-        point = canvas._box_rect(editor.items[1]['mask_box']).center().toPoint()
-        QTest.mouseClick(canvas, Qt.LeftButton, Qt.ControlModifier, point)
-        self.assertEqual(editor.selected_blocks(), [0, 1])
-        QTest.mouseClick(canvas, Qt.LeftButton, Qt.ControlModifier, point)
-        self.assertEqual(editor.selected_blocks(), [0])
+        self.assertTrue(canvas.style_brush)
+        self.assertFalse(canvas.region_editable)
+        self.assertIn('01', editor._format_source_label.text())
+
+        # Uncheck all except font and font_size, then click bubble 1 on canvas.
+        for gid, cb in editor._format_option_checks.items():
+            cb.setChecked(gid in ('font', 'font_size'))
+        box1 = editor._mask_box(editor.items[1])
+        p1 = canvas._box_rect(box1).center().toPoint()
+        QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, p1)
+        self.app.processEvents()
+        self.assertEqual(editor.items[1]['style'], 'sfx')
+        self.assertEqual(editor.items[1]['font_size'], 30)
+        self.assertEqual(editor.items[1]['text_color'], '#001122')
+        self.assertEqual(editor.items[1]['direction'], 0)
+        self.assertEqual(editor.items[1]['text_scale_x'], 1.0)
+        self.assertEqual(editor.items[1]['text_rotation'], 0.0)
+        self.assertEqual(editor.items[1]['text_effect'], 'auto')
+        self.assertIsNone(editor.items[1].get('outline_width'))
+
+        # Now enable only stretch and rotation, click bubble 1 again (source stays bubble 0).
+        for gid, cb in editor._format_option_checks.items():
+            cb.setChecked(gid in ('text_scale', 'text_rotation'))
+        QTest.mouseClick(canvas, Qt.LeftButton, Qt.NoModifier, p1)
+        self.app.processEvents()
+        self.assertEqual(editor.items[1]['text_scale_x'], 1.3)
+        self.assertEqual(editor.items[1]['text_scale_y'], 0.85)
+        self.assertEqual(editor.items[1]['text_rotation'], 15.0)
+        self.assertEqual(editor.items[1]['text_color'], '#001122')
+
+        # Uncheck all checkboxes -> paste returns False and changes nothing.
+        for cb in editor._format_option_checks.values():
+            cb.setChecked(False)
+        self.assertFalse(editor.paste_style([1]))
+
+        # Enable text_style + text_color and verify Shift+drag marquee brushing in Format Painter mode.
+        for gid, cb in editor._format_option_checks.items():
+            cb.setChecked(gid in ('text_style', 'text_color'))
+        editor.items[1]['text_color'] = '#001122'
         start = (canvas._box_rect(editor.items[0]['mask_box']).topLeft() - QPointF(3, 3)).toPoint()
         end = (canvas._box_rect(editor.items[1]['mask_box']).bottomRight() + QPointF(3, 3)).toPoint()
         QTest.mousePress(canvas, Qt.LeftButton, Qt.ShiftModifier, start)
         QTest.mouseMove(canvas, end)
         QTest.mouseRelease(canvas, Qt.LeftButton, Qt.ShiftModifier, end)
-        self.assertEqual(editor.selected_blocks(), [0, 1])
-        self.assertIsNone(ImageChops.difference(before, editor._rendered).getbbox())
+        self.app.processEvents()
+        self.assertEqual(editor.items[1]['text_color'], '#ff2244')
+        self.assertEqual(editor.items[1]['text_effect'], 'hollow')
+        self.assertEqual(editor.items[1]['outline_width'], 3.0)
+        self.assertEqual(editor.items[1]['vertical_alignment'], 'top')
+        self.assertIsNotNone(ImageChops.difference(before_render, editor._rendered).getbbox())
+
+        # Verify QSettings persistence of Format Painter checkboxes on a new EditorPage.
+        reloaded = EditorPage()
+        self.addCleanup(editor_fixtures.EditorLivePreviewTests.destroy_editor, reloaded)
+        self.assertEqual(reloaded.enabled_format_groups(), {'text_style', 'text_color'})
+
+        # Resample from bubble 1, undo via button, then exit Format Painter via Esc.
+        editor._set_current_block(1)
+        editor._format_resample_btn.click()
+        self.assertIn('02', editor._format_source_label.text())
+        self.assertTrue(editor._format_undo_btn.isEnabled())
+        editor._format_undo_btn.click()
+        self.assertEqual(editor.items[1]['text_color'], '#001122')
+
+        # Continuous strip mode preserves Format Painter and Esc exits & collapses options panel.
+        editor.preview.set_continuous(True)
+        self.app.processEvents()
+        self.assertTrue(editor.preview._label.style_brush)
+        QTest.keyClick(editor.preview._label, Qt.Key_Escape)
+        self.app.processEvents()
+        self.assertFalse(editor._style_brush_btn.isChecked())
+        self.assertFalse(editor._format_painter_action.isChecked())
+        self.assertFalse(editor._format_painter_panel.isVisible())
+        self.assertTrue(editor.preview._label.region_editable)
 
     def test_switching_bubble_before_debounce_does_not_apply_style_to_new_selection(self):
         editor, _, _ = self.editor()
@@ -185,19 +328,16 @@ class ProductivityUiTests(unittest.TestCase):
         self.assertEqual(editor.items[0]['outline_width'], 5)
         self.assertIsNone(editor.items[1].get('outline_width'))
 
-    def test_flat_style_menu_preserves_batch_selection_and_right_click_never_paints(self):
+    def test_flat_style_menu_right_click_never_paints_and_single_selects(self):
         editor, _, _ = self.editor()
         editor.resize(1024, 720)
         editor.show()
         self.app.processEvents()
         editor.copy_style()
-        editor._stop_style_brush()
-        editor._select_blocks([0, 1])
-        editor._style_brush_btn.setChecked(True)
         before = deepcopy(editor.items)
         with patch.object(editor, '_show_bubble_context_menu'):
             editor._show_canvas_bubble_context_menu(1, QPoint(100, 100))
-        self.assertEqual(editor.selected_blocks(), [0, 1])
+        self.assertEqual(editor.selected_blocks(), [1])
         self.assertEqual(editor.items, before)
         self.assertTrue(editor._brush_cancel_btn.isVisible())
         self.assertFalse(editor.preview._label.region_editable)
@@ -214,10 +354,12 @@ class ProductivityUiTests(unittest.TestCase):
         self.assertEqual(editor.items[1]['font_size'], 20)
         editor._brush_cancel_btn.click()
         self.assertFalse(editor._style_brush_btn.isChecked())
+        self.assertFalse(editor._format_painter_panel.isVisible())
         self.assertTrue(editor._restore_bubble_btn.isVisible())
         editor.copy_style()
         editor._rectangle_tool.setChecked(True)
         self.assertFalse(editor._style_brush_btn.isChecked())
+        self.assertFalse(editor._format_painter_panel.isVisible())
 
     def test_project_switch_keeps_target_only_terms_and_cancel_does_not_mutate_config(self):
         original = dict(terminology_project='a', terminology_projects={
