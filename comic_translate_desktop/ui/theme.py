@@ -1,10 +1,11 @@
-"""Shared monochrome tokens; UI fonts never enter the typesetter config."""
+"""Shared monochrome tokens and optional festive skins; UI fonts never enter the typesetter config."""
 from __future__ import annotations
 from functools import lru_cache
+from pathlib import Path
 from weakref import ref as weakref
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QIcon, QPalette
-from PySide6.QtWidgets import QGraphicsDropShadowEffect
+from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect
 from shiboken6 import isValid
 from ..config import AI_ROOT, ICON_PATH
 from ..i18n import ui_language
@@ -31,18 +32,85 @@ PALETTES = {
         guide='#2C6E96', guideHalo='#0B0C0E', tone='#FFFFFF', toneAlpha=0.22, toneBlend='source',
         scrollHandle='#4A4E57', focusRing='#EDEDEF', iconDir='icons/dark'),
 }
+# Base extra tokens match monochrome defaults so base stylesheets have zero visual regression.
+BASE_EXTRA = {
+    'light': dict(
+        accent='#171717', accentInk='#FFFFFF', accentHover='#000000', accentLine='#171717',
+        pine='#171717', candle='#171717', snow='#111111', decor='',
+        topBarBg='#FFFFFF', primaryBg='#171717', checkIconDir='icons',
+    ),
+    'dark': dict(
+        accent='#EDEDEF', accentInk='#17181B', accentHover='#FFFFFF', accentLine='#EDEDEF',
+        pine='#EDEDEF', candle='#EDEDEF', snow='#FFFFFF', decor='',
+        topBarBg='#17181B', primaryBg='#EDEDEF', checkIconDir='icons/dark',
+    ),
+}
+SKINS = {
+    'christmas': {
+        'light': dict(
+            paper='#FFFDF9', workspace='#F6F1E8', muted='#EFE7DA', elevated='#FFFFFF',
+            ink='#2A1F1A', black='#2A1F1A', secondary='#6A5B50', disabled='#8C7F75',
+            rule='#E8DFD1', ruleStrong='#9A8A7C', canvas='#EDEDED',
+            guide='#2C6E96', scrollHandle='#C4B8AA', focusRing='#2A1F1A',
+            accent='#C21F32', accentInk='#FFFFFF', accentHover='#9B1626', accentLine='#C21F32',
+            pine='#1E6B47', candle='#9A6B12', snow='#C9D6E2', decor='christmas',
+            topBarBg='#FFFDF9',
+            primaryBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #C92337, stop:1 #B81C2E)',
+            checkIconDir='icons',
+        ),
+        'dark': dict(
+            paper='#132036', workspace='#0B1528', muted='#1C2C47', elevated='#18284A',
+            ink='#F5EFE3', black='#F5EFE3', secondary='#B3BCCB', disabled='#717D91',
+            rule='#25365A', ruleStrong='#7D8AA0', canvas='#0E0F12',
+            guide='#2C6E96', scrollHandle='#3A4F73', focusRing='#F5EFE3',
+            accent='#D62F3D', accentInk='#FFFFFF', accentHover='#B82533', accentLine='#F0525C',
+            pine='#4DB37A', candle='#F4C35A', snow='#FFFFFF', decor='christmas',
+            topBarBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #15243D, stop:1 #0E192E)',
+            primaryBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #DC3543, stop:1 #CC2A37)',
+            checkIconDir='icons',
+        ),
+    },
+}
 COLORS = PALETTES['light']
 
+_UNSET = object()
 _theme_mode = 'light'
 _theme_request = 'light'
+_skin = ''
 _theme_watched = False
 
 
 class _ThemeHub(QObject):
     changed = Signal(str)
+    skin_changed = Signal(str)
 
 
 theme_changed = _ThemeHub()
+
+
+def normalize_skin(skin) -> str:
+    if skin is None:
+        return ''
+    key = str(skin).strip().lower()
+    if not key or key in ('none', 'default', 'off'):
+        return ''
+    return key if key in SKINS else ''
+
+
+def active_skin() -> str:
+    return _skin
+
+
+def set_skin(skin, app=None) -> str:
+    """Activate or clear a skin overlay; refreshes the live app when running."""
+    global _skin
+    normalized = normalize_skin(skin)
+    target_app = app if app is not None else QApplication.instance()
+    if target_app is not None:
+        apply_theme(target_app, _theme_request, skin=normalized)
+        return _skin
+    _skin = normalized
+    return _skin
 
 
 def theme_name():
@@ -50,7 +118,10 @@ def theme_name():
 
 
 def theme():
-    return PALETTES[_theme_mode]
+    base = {**PALETTES[_theme_mode], **BASE_EXTRA[_theme_mode]}
+    if _skin and _skin in SKINS and _theme_mode in SKINS[_skin]:
+        return {**base, **SKINS[_skin][_theme_mode]}
+    return base
 
 
 def color(name):
@@ -147,12 +218,19 @@ def resolve_theme(mode, app=None):
 
 
 def build_stylesheet(palette=None):
-    palette = palette or theme()
+    if palette is None:
+        resolved = theme()
+    else:
+        inferred = 'dark' if palette.get('iconDir') == 'icons/dark' else 'light'
+        resolved = {**PALETTES[inferred], **BASE_EXTRA[inferred], **palette}
     sheet = APP_STYLESHEET_TEMPLATE
     # Longest first: "@ruleStrong" must not be eaten by "@rule".
-    for token in sorted(palette, key=len, reverse=True):
-        sheet = sheet.replace(f'@{token}', str(palette[token]))
-    icons = (ICON_PATH.parent / 'ui' / palette['iconDir']).as_posix()
+    for token in sorted(resolved, key=len, reverse=True):
+        sheet = sheet.replace(f'@{token}', str(resolved[token]))
+    ui_root = ICON_PATH.parent / 'ui'
+    check_icons = (ui_root / resolved.get('checkIconDir', resolved['iconDir'])).as_posix()
+    sheet = sheet.replace('@checkIcons', check_icons)
+    icons = (ui_root / resolved['iconDir']).as_posix()
     return sheet.replace('@icons', icons)
 
 
@@ -174,15 +252,19 @@ def apply_palette(app, palette=None):
     app.setPalette(qt_palette)
 
 
-def apply_theme(app, mode='light'):
-    """Switch the whole app between the paper and night palettes at runtime."""
-    global _theme_mode, _theme_request, _theme_watched
+def apply_theme(app, mode='light', skin=_UNSET):
+    """Switch the whole app between the paper and night palettes (and optional skin) at runtime."""
+    global _theme_mode, _theme_request, _skin, _theme_watched
     if app is None:
         return _theme_mode
     _theme_request = mode if mode in ('auto', 'light', 'dark') else 'light'
     resolved = resolve_theme(mode, app)
-    changed = resolved != _theme_mode
+    next_skin = _skin if skin is _UNSET else normalize_skin(skin)
+    mode_changed = resolved != _theme_mode
+    skin_changed = next_skin != _skin
+    changed = mode_changed or skin_changed
     _theme_mode = resolved
+    _skin = next_skin
     apply_palette(app)
     app.setStyleSheet(build_stylesheet())
     from .motion import install_material_motion
@@ -198,6 +280,8 @@ def apply_theme(app, mode='light'):
         for widget in app.allWidgets():
             widget.update()
         theme_changed.changed.emit(resolved)
+        if skin_changed:
+            theme_changed.skin_changed.emit(next_skin)
     return resolved
 
 
@@ -220,39 +304,104 @@ def refresh_style(widget):
 _icon_buttons = []
 
 
-@lru_cache(maxsize=64)
-def themed_icon(name, theme_key):
-    path = ICON_PATH.parent / 'ui' / PALETTES[theme_key]['iconDir'] / f'{name}.svg'
-    return QIcon(str(path))
+def skin_asset_root(skin=None) -> Path | None:
+    """Return the root directory for an active or explicitly named skin."""
+    skin_key = _skin if skin is None else normalize_skin(skin)
+    if not skin_key:
+        return None
+    return ICON_PATH.parent / 'ui' / 'skins' / skin_key
+
+
+def skin_asset_path(*parts, skin=None) -> Path | None:
+    """Resolve an existing file under assets/ui/skins/<skin>/..., or None if absent."""
+    root = skin_asset_root(skin)
+    if root is None:
+        return None
+    candidate = root.joinpath(*parts)
+    return candidate if candidate.is_file() else None
+
+
+def skin_icon_path(name: str, *, mode: str | None = None, skin=None, fallback: bool = True) -> Path | None:
+    """Resolve a multi-color skin SVG under assets/ui/skins/<skin>/icons/<light|dark>/."""
+    theme_key = 'dark' if (mode or _theme_mode) == 'dark' else 'light'
+    skin_key = _skin if skin is None else normalize_skin(skin)
+    if skin_key:
+        skin_icons = ICON_PATH.parent / 'ui' / 'skins' / skin_key / 'icons'
+        for candidate in (skin_icons / theme_key / f'{name}.svg', skin_icons / f'{name}.svg'):
+            if candidate.is_file():
+                return candidate
+    if not fallback:
+        return None
+    base_candidate = ICON_PATH.parent / 'ui' / PALETTES[theme_key]['iconDir'] / f'{name}.svg'
+    return base_candidate if base_candidate.is_file() else None
+
+
+@lru_cache(maxsize=96)
+def _icon_from_path(path_str: str) -> QIcon:
+    return QIcon(path_str)
+
+
+def skin_icon(name: str, *, mode: str | None = None, skin=None, fallback: bool = True) -> QIcon:
+    """Load a multi-color skin SVG directly without monochrome recoloring."""
+    path = skin_icon_path(name, mode=mode, skin=skin, fallback=fallback)
+    return _icon_from_path(str(path)) if path is not None else QIcon()
+
+
+def themed_icon(name, theme_key, skin=None):
+    skin_key = _skin if skin is None else normalize_skin(skin)
+    path = skin_icon_path(name, mode=theme_key, skin=skin_key, fallback=True)
+    if path is not None:
+        return _icon_from_path(str(path))
+    fallback = ICON_PATH.parent / 'ui' / PALETTES[theme_key]['iconDir'] / f'{name}.svg'
+    return _icon_from_path(str(fallback))
 
 
 def set_themed_icon(button, name, size=14):
     button.setProperty('themedIcon', name)
     button.setIconSize(QSize(size, size))
-    button.setIcon(themed_icon(name, theme_name()))
+    button.setIcon(themed_icon(name, theme_name(), active_skin()))
     _icon_buttons.append(weakref(button))
 
 
 def set_themed_pixmap(label, name, size=16):
     label.setProperty('themedPixmap', name)
     label.setProperty('themedPixmapSize', size)
-    label.setPixmap(themed_icon(name, theme_name()).pixmap(size, size))
+    label.setPixmap(themed_icon(name, theme_name(), active_skin()).pixmap(size, size))
+    _icon_buttons.append(weakref(label))
+
+
+def set_skin_pixmap(label, name, size=16, *, skin=None):
+    label.setProperty('skinPixmap', name)
+    label.setProperty('skinPixmapSize', size)
+    label.setProperty('skinPixmapSkin', normalize_skin(skin) if skin is not None else '')
+    icon = skin_icon(name, mode=theme_name(), skin=skin)
+    if not icon.isNull():
+        label.setPixmap(icon.pixmap(size, size))
     _icon_buttons.append(weakref(label))
 
 
 def refresh_themed_icons():
     alive = []
+    mode = theme_name()
+    skin = active_skin()
     for reference in _icon_buttons:
         widget = reference()
         if widget is None or not isValid(widget):
             continue
         name = widget.property('themedIcon')
         pixmap_name = widget.property('themedPixmap')
+        skin_pixmap_name = widget.property('skinPixmap')
         if name:
-            widget.setIcon(themed_icon(name, theme_name()))
+            widget.setIcon(themed_icon(name, mode, skin))
         elif pixmap_name:
             size = int(widget.property('themedPixmapSize') or 16)
-            widget.setPixmap(themed_icon(pixmap_name, theme_name()).pixmap(size, size))
+            widget.setPixmap(themed_icon(pixmap_name, mode, skin).pixmap(size, size))
+        elif skin_pixmap_name:
+            size = int(widget.property('skinPixmapSize') or 16)
+            explicit_skin = widget.property('skinPixmapSkin')
+            icon = skin_icon(skin_pixmap_name, mode=mode, skin=explicit_skin or None)
+            if not icon.isNull():
+                widget.setPixmap(icon.pixmap(size, size))
         alive.append(reference)
     _icon_buttons[:] = alive
 
@@ -278,7 +427,7 @@ QMainWindow, QWidget#appRoot { background: @workspace; color: @ink; }
 QDialog { background: @workspace; color: @ink; }
 QDialog#paperDialog { background: @paper; color: @ink; }
 QWidget { color: @ink; }
-QFrame#topBar { background: @paper; border: none; border-bottom: 1px solid @rule; }
+QFrame#topBar { background: @topBarBg; border: none; border-bottom: 1px solid @rule; }
 QLabel#brandTitle { color: @black; }
 QLabel#pageTitle { font-size: 24px; font-weight: 800; }
 QLabel#sectionTitle { font-size: 17px; font-weight: 700; }
@@ -296,22 +445,22 @@ QLabel#statusText[state="running"], QLabel#statusText[state="warming"],
 QLabel#statusText[state="error"], QLabel#statusText[state="warning"] { color: @ink; font-weight: 700; }
 QLabel#statusDot { background: @secondary; border: none; border-radius: 4px; }
 QLabel#statusDot[state="running"], QLabel#statusDot[state="warming"],
-QLabel#statusDot[state="ready"], QLabel#statusDot[state="success"],
-QLabel#statusDot[state="stopping"] { background: @ink; }
+QLabel#statusDot[state="stopping"] { background: @candle; }
+QLabel#statusDot[state="ready"], QLabel#statusDot[state="success"] { background: @pine; }
 QLabel#statusDot[state="warning"], QLabel#statusDot[state="error"] {
-    background: transparent; border: 2px solid @ink; }
+    background: transparent; border: 2px solid @accentLine; }
 QPushButton, QToolButton { min-height: 26px; padding: 6px 14px; border: 1px solid transparent; border-radius: 8px; background: transparent; }
 QPushButton:hover, QToolButton:hover { background: @muted; }
 QPushButton:pressed, QToolButton:pressed { background: @rule; }
 QPushButton:focus, QToolButton:focus { border: 1px solid @ruleStrong; }
-QPushButton[role="primary"] { background: @ink; color: @paper; border: 1px solid @ink; border-radius: 14px; padding: 8px 20px; font-weight: 700; }
+QPushButton[role="primary"] { background: @primaryBg; color: @accentInk; border: 1px solid @accent; border-radius: 14px; padding: 8px 20px; font-weight: 700; }
 QPushButton[role="primary"]:focus { border: 1px solid @secondary; }
-QPushButton[role="primary"]:hover { background: @black; }
+QPushButton[role="primary"]:hover { background: @accentHover; }
 QPushButton[role="quiet"], QToolButton[role="quiet"] { border-color: transparent; background: transparent; color: @secondary; }
 QPushButton[role="nav"] { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-size: 15px; color: @secondary; }
-QPushButton[role="nav"]:checked { border-bottom: 2px solid @ink; color: @ink; background: transparent; }
+QPushButton[role="nav"]:checked { border-bottom: 2px solid @accentLine; color: @ink; background: transparent; }
 QPushButton[role="nav"]:hover { background: transparent; color: @ink; border-bottom-color: @rule; }
-QPushButton[role="nav"]:checked:hover { border-bottom-color: @ink; }
+QPushButton[role="nav"]:checked:hover { border-bottom-color: @accentLine; }
 QPushButton[role="nav"][animatedIndicator="true"]:checked,
 QPushButton[role="nav"][animatedIndicator="true"]:checked:hover { border-bottom-color: transparent; }
 QPushButton[role="utility"], QToolButton[role="utility"] { border: 1px solid @rule; background: @paper; color: @ink; padding: 5px 10px; border-radius: 8px; }
@@ -335,7 +484,7 @@ QPushButton[role="danger"]:hover { background: @muted; border-color: @ink; }
 QPushButton[role="danger"]:focus { border: 1.5px solid @focusRing; }
 QPushButton[role="quiet"]:hover, QToolButton[role="quiet"]:hover { background: @muted; }
 QPushButton[role="quiet"]:focus, QToolButton[role="quiet"]:focus { border-color: @ruleStrong; }
-QPushButton[role="nav"]:focus { border-bottom-color: @ink; }
+QPushButton[role="nav"]:focus { border-bottom-color: @accentLine; }
 QPushButton[compact="true"], QToolButton[compact="true"] { min-height: 22px; padding: 3px 9px; }
 QToolButton[menuButton="true"] { padding-right: 22px; }
 QToolButton[menuButton="true"]::menu-indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 6px; width: 12px; height: 12px; image: url("@icons/chevron-down.svg"); }
@@ -357,7 +506,7 @@ QFrame#langCard[selected="true"] { background: @muted; border: 1.5px solid @ink;
 QRadioButton#langRadio { background: transparent; border: none; spacing: 10px; font-weight: 700; padding: 0px; }
 QRadioButton#langRadio::indicator { width: 15px; height: 15px; border-radius: 9px; border: 1.5px solid @ruleStrong; background: @paper; }
 QRadioButton#langRadio::indicator:hover { border-color: @ink; }
-QRadioButton#langRadio::indicator:checked { width: 8px; height: 8px; border-radius: 9px; border: 5px solid @ink; background: @paper; }
+QRadioButton#langRadio::indicator:checked { width: 8px; height: 8px; border-radius: 9px; border: 5px solid @accent; background: @paper; }
 QLabel#badgePill { background: @muted; border: 1px solid @rule; border-radius: 6px; padding: 2px 8px; color: @secondary; font-size: 11px; font-weight: 600; }
 QLabel#stepBadge { background: @muted; border: 1px solid @rule; border-radius: 6px; color: @ink; font-size: 11px; font-weight: 700; }
 QLabel#statusCallout { background: @workspace; border: 1px solid @rule; border-radius: 8px; padding: 8px 12px; color: @secondary; font-size: 12px; }
@@ -365,7 +514,7 @@ QFrame#hairlineRule { background: @rule; border: none; max-height: 1px; min-heig
 QFrame#fontPreviewFrame { background: @paper; border: 1px solid @rule; border-radius: 10px; }
 QListWidget#catalogList { background: @paper; border: 1px solid @rule; border-radius: 10px; padding: 4px; }
 QListWidget#catalogList::item { border-radius: 6px; padding: 8px 10px; border: none; border-left: 3px solid transparent; }
-QListWidget#catalogList::item:selected { background: @muted; color: @ink; border-left: 3px solid @ink; }
+QListWidget#catalogList::item:selected { background: @muted; color: @ink; border-left: 3px solid @accentLine; }
 QListWidget#catalogList::item:hover:!selected { background: @workspace; }
 QFrame#editorToolbar { border-bottom: 1px solid @rule; }
 QFrame#favoriteFontsBar, QFrame#canvasToolBar { background: @workspace; border: 1px solid @rule; border-radius: 10px; }
@@ -384,18 +533,19 @@ QFrame#queuePanel { background: @workspace; border: none; }
 QFrame#controlCard { background: @paper; border: none; }
 QScrollArea#prefContainer { background: @paper; border: none; border-top: 1px solid @rule; }
 QWidget#prefContent { background: @paper; }
-QFrame#starPrompt { background: @elevated; border: 1.5px solid @ruleStrong; border-radius: 14px; }
-QFrame#starPrompt QLabel { background: transparent; border: none; }
-QFrame#starBadge { background: @muted; border: 1px solid @rule; border-radius: 8px; }
-QLabel#starPromptTitle { font-weight: 700; font-size: 14px; color: @ink; }
+QFrame#starPrompt, QFrame#seasonalNotice { background: @elevated; border: 1.5px solid @ruleStrong; border-radius: 14px; }
+QFrame#starPrompt QLabel, QFrame#seasonalNotice QLabel { background: transparent; border: none; }
+QFrame#starBadge, QFrame#seasonalBadge { background: @muted; border: 1px solid @rule; border-radius: 8px; }
+QLabel#starPromptTitle, QLabel#seasonalNoticeTitle { font-weight: 700; font-size: 14px; color: @ink; }
 QLabel#starRepoTag { background: @muted; border: 1px solid @rule; border-radius: 5px; padding: 1px 6px; font-size: 11px; color: @secondary; }
 QFrame#starPrompt QToolButton#starCloseBtn { padding: 0; min-width: 24px; min-height: 24px; border-radius: 6px; border: 1px solid transparent; }
 QFrame#starPrompt QToolButton#starCloseBtn:hover { background: @muted; border-color: @rule; }
-QFrame#starPrompt QPushButton[role="primary"] { border-radius: 10px; padding: 6px 14px; min-height: 28px; }
+QFrame#starPrompt QPushButton[role="primary"], QFrame#seasonalNotice QPushButton[role="primary"] { border-radius: 10px; padding: 6px 14px; min-height: 28px; }
+QFrame#seasonalNotice QPushButton[role="utility"] { border-radius: 10px; padding: 5px 12px; min-height: 28px; }
 QFrame#logPanel { background: @paper; border-top: 1px solid @rule; }
 QTabWidget::pane { border: none; background: transparent; }
 QTabBar::tab { padding: 7px 14px; min-height: 24px; border: none; border-bottom: 2px solid transparent; background: transparent; color: @secondary; font-weight: 500; }
-QTabBar::tab:selected { background: transparent; color: @ink; border-bottom: 2px solid @ink; font-weight: 700; }
+QTabBar::tab:selected { background: transparent; color: @ink; border-bottom: 2px solid @accentLine; font-weight: 700; }
 QTabBar[animatedIndicator="true"]::tab:selected { border-bottom-color: transparent; }
 QTabBar::tab:hover:!selected { background: transparent; color: @ink; border-bottom: 2px solid @rule; }
 QFrame#editorInspector QTabBar::tab { padding: 5px 12px; min-height: 20px; }
@@ -472,12 +622,12 @@ QTableView#transcriptTable { border: 1px solid @rule; border-radius: 8px; backgr
 QTableView#transcriptTable::item { padding: 6px; }
 QTableView#transcriptTable QHeaderView::section { padding: 6px; border: none; border-bottom: 1px solid @rule; background: @workspace; color: @ink; }
 QListWidget::item { padding: 8px 6px; border: none; border-left: 2px solid transparent; }
-QListWidget::item:selected { background: @muted; color: @ink; border-left: 2px solid @ink; }
+QListWidget::item:selected { background: @muted; color: @ink; border-left: 2px solid @accentLine; }
 QListWidget::item:hover:!selected { background: @workspace; }
 QListWidget#blockList { background: @paper; border: 1px solid @rule; border-radius: 8px; padding: 3px; }
 QListWidget#blockList::item { padding: 2px 4px; border: none; }
 QListWidget#pageList::item { border-radius: 6px; padding: 6px 6px; margin: 1px 0; border: 1px solid transparent; border-left: 2px solid transparent; }
-QListWidget#pageList::item:selected { background: @paper; color: @ink; border: 1px solid @rule; border-left: 3px solid @ink; border-top-left-radius: 2px; border-bottom-left-radius: 2px; border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
+QListWidget#pageList::item:selected { background: @paper; color: @ink; border: 1px solid @rule; border-left: 3px solid @accentLine; border-top-left-radius: 2px; border-bottom-left-radius: 2px; border-top-right-radius: 8px; border-bottom-right-radius: 8px; }
 QListWidget#pageList::item:hover:!selected { background: @muted; }
 QFrame#dropZone { background: transparent; border: 1px dashed @ruleStrong; border-radius: 12px; }
 QFrame#dropZone[dragActive="true"] { border: 1.5px solid @ink; background: @muted; }
@@ -489,7 +639,7 @@ QWidget#canvasState { background: @paper; }
 QLabel#zoomHud { background: @ink; color: @paper; border-radius: 10px; padding: 4px 10px; font-size: 12px; font-weight: 600; }
 QLabel#canvasStateTitle { font-size: 20px; font-weight: 700; color: @ink; }
 QProgressBar#canvasStateBar { background: @muted; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }
-QProgressBar#canvasStateBar::chunk { background: @ink; border-radius: 2px; }
+QProgressBar#canvasStateBar::chunk { background: @accent; border-radius: 2px; }
 QSplitter::handle { background: @paper; }
 QSplitter::handle:hover { background: @muted; }
 QSplitter#inspectorSplitter::handle { background: @rule; margin: 3px 36px; border-radius: 2px; }
@@ -501,7 +651,7 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 QCheckBox { spacing: 8px; }
 QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid @ruleStrong; border-radius: 4px; background: @paper; }
-QCheckBox::indicator:checked { background: @ink; image: url("@icons/check.svg"); }
+QCheckBox::indicator:checked { background: @accent; image: url("@checkIcons/check.svg"); }
 QCheckBox:focus { color: @black; }
 QToolTip { padding: 6px 8px; border: 1px solid @rule; border-radius: 6px; background: @elevated; color: @ink; }
 QMenu { background: @elevated; border: 1px solid @ruleStrong; border-radius: 10px; padding: 4px; }
@@ -511,14 +661,14 @@ QMessageBox, QProgressDialog { background: @paper; color: @ink; }
 QMessageBox QLabel, QProgressDialog QLabel { color: @ink; background: transparent; }
 QMessageBox QPushButton, QProgressDialog QPushButton, QDialogButtonBox QPushButton { min-height: 26px; padding: 5px 14px; border: 1px solid @rule; border-radius: 8px; background: @paper; color: @ink; }
 QMessageBox QPushButton:hover, QProgressDialog QPushButton:hover, QDialogButtonBox QPushButton:hover { background: @muted; border-color: @ruleStrong; }
-QMessageBox QPushButton:default, QDialogButtonBox QPushButton:default { background: @ink; color: @paper; border: 1px solid @ink; border-radius: 10px; font-weight: 700; }
-QMessageBox QPushButton:default:hover, QDialogButtonBox QPushButton:default:hover { background: @black; }
+QMessageBox QPushButton:default, QDialogButtonBox QPushButton:default { background: @primaryBg; color: @accentInk; border: 1px solid @accent; border-radius: 10px; font-weight: 700; }
+QMessageBox QPushButton:default:hover, QDialogButtonBox QPushButton:default:hover { background: @accentHover; }
 QProgressBar { background: @muted; border: 1px solid @rule; border-radius: 4px; min-height: 8px; max-height: 8px; text-align: center; color: transparent; }
-QProgressBar::chunk { background: @ink; border-radius: 3px; }
+QProgressBar::chunk { background: @accent; border-radius: 3px; }
 QMenu::item:disabled { color: @disabled; background: transparent; }
 QMenu::separator { height: 1px; background: @rule; margin: 4px 8px; }
 QMenu::indicator { width: 14px; height: 14px; margin-left: 6px; }
-QMenu::indicator:checked { background: @ink; border-radius: 3px; image: url("@icons/check.svg"); }
+QMenu::indicator:checked { background: @accent; border-radius: 3px; image: url("@checkIcons/check.svg"); }
 QMenu::indicator:unchecked { border: 1px solid @ruleStrong; border-radius: 3px; background: @paper; }
 '''
 

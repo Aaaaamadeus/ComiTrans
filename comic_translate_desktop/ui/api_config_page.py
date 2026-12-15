@@ -24,21 +24,25 @@ from PySide6.QtWidgets import (
 
 from comic_translate_core.languages import SOURCE_LANGUAGES
 from comic_translate_core.signature import format_signature_text
-from ..config import mask_api_key
-from ..i18n import UI_LANGUAGES, tr
+from ..config import mask_api_key, normalize_seasonal_skin
+from ..i18n import UI_LANGUAGES, tr, ui_language
 from .advanced_config import AdvancedConfigSection
 from .manga_components import PanelHeading
 from .motion import install_tab_motion, set_reduced_motion
-from .theme import apply_theme, set_themed_icon, ui_font
+from .seasonal import desired_skin_name
+from .theme import apply_theme, set_skin, set_themed_icon, ui_font
 
 
 class ApiConfigPage(QWidget):
     save_requested = Signal()
+    seasonal_skin_changed = Signal(str)
+    snowfall_toggled = Signal(bool)
 
     def __init__(self, config: dict, parent=None):
         super().__init__(parent)
         self._config = config
         self._loading_config = False
+        self._skin_controlled_externally = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -224,6 +228,33 @@ class ApiConfigPage(QWidget):
         self._theme.currentIndexChanged.connect(
             lambda: apply_theme(QApplication.instance(), self._theme.currentData()))
         appearance_form.addRow(tr('主题'), self._theme)
+
+        self._seasonal_skin = QComboBox()
+        self._seasonal_skin.setAccessibleName(tr('节日皮肤'))
+        off_label = '关闭' if ui_language() == 'zh-CN' else tr('seasonal_skin.off')
+        for label, value in (
+            (tr('自动（12 月 20 日 – 30 日）'), 'auto'),
+            (tr('始终开启'), 'on'),
+            (off_label, 'off'),
+        ):
+            self._seasonal_skin.addItem(label, value)
+        self._seasonal_skin.setToolTip(tr('只改变界面装饰，不改漫画像素与导出结果。'))
+        self._seasonal_skin.currentIndexChanged.connect(self._on_seasonal_skin_changed)
+        skin_col = QVBoxLayout()
+        skin_col.setContentsMargins(0, 0, 0, 0)
+        skin_col.setSpacing(4)
+        skin_col.addWidget(self._seasonal_skin)
+        skin_hint = QLabel(tr('只改变界面装饰，不改漫画像素与导出结果。'))
+        skin_hint.setWordWrap(True)
+        skin_hint.setProperty('muted', True)
+        skin_col.addWidget(skin_hint)
+        appearance_form.addRow(tr('节日皮肤'), skin_col)
+
+        self._snowfall = QCheckBox(tr('在空白处飘雪（减少动效开启时自动停止）'))
+        self._snowfall.setToolTip(tr('在空白处飘雪（减少动效开启时自动停止）'))
+        self._snowfall.toggled.connect(self._on_snowfall_toggled)
+        appearance_form.addRow(tr('氛围飘雪'), self._snowfall)
+
         self._reduced_motion = QCheckBox(tr('减少动效（关闭淡入与呼吸动画）'))
         self._reduced_motion.setToolTip(tr('开启后不再播放页面淡入与运行中呼吸动画。'))
         self._reduced_motion.toggled.connect(set_reduced_motion)
@@ -390,6 +421,20 @@ class ApiConfigPage(QWidget):
         if not self._loading_config:
             self._save_status.setText(tr('有未保存的修改'))
 
+    def set_external_skin_control(self, enabled: bool) -> None:
+        """Let MainWindow / SeasonalSkinController own live skin transitions when wired."""
+        self._skin_controlled_externally = bool(enabled)
+
+    def _on_seasonal_skin_changed(self) -> None:
+        setting = normalize_seasonal_skin(self._seasonal_skin.currentData())
+        if not self._skin_controlled_externally:
+            dismissed = self._config.get('ui_skin_dismissed_season')
+            set_skin(desired_skin_name(setting=setting, dismissed_season=dismissed))
+        self.seasonal_skin_changed.emit(setting)
+
+    def _on_snowfall_toggled(self, checked: bool) -> None:
+        self.snowfall_toggled.emit(bool(checked))
+
     def _toggle_key_visibility(self, checked: bool) -> None:
         self._key_input.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
 
@@ -486,6 +531,14 @@ class ApiConfigPage(QWidget):
         self._theme.blockSignals(True)
         self._theme.setCurrentIndex(max(0, self._theme.findData(config.get('ui_theme', 'auto'))))
         self._theme.blockSignals(False)
+        self._seasonal_skin.blockSignals(True)
+        self._seasonal_skin.setCurrentIndex(
+            max(0, self._seasonal_skin.findData(normalize_seasonal_skin(config.get('ui_seasonal_skin', 'auto'))))
+        )
+        self._seasonal_skin.blockSignals(False)
+        self._snowfall.blockSignals(True)
+        self._snowfall.setChecked(bool(config.get('ui_snowfall', True)))
+        self._snowfall.blockSignals(False)
         self._reduced_motion.blockSignals(True)
         self._reduced_motion.setChecked(bool(config.get('ui_reduced_motion', False)))
         self._reduced_motion.blockSignals(False)
@@ -540,6 +593,8 @@ class ApiConfigPage(QWidget):
             'page_output_dir': self._output_input.text().strip(),
             'issue_url': self._issue_input.text().strip(),
             'ui_theme': self._theme.currentData(),
+            'ui_seasonal_skin': normalize_seasonal_skin(self._seasonal_skin.currentData()),
+            'ui_snowfall': self._snowfall.isChecked(),
             'ui_reduced_motion': self._reduced_motion.isChecked(),
         }
         data.update(self._advanced.values())
