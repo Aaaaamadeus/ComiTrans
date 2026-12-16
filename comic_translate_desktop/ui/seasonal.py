@@ -299,9 +299,127 @@ class SeasonalSkinController(QObject):
         return result
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
     return QSvgRenderer(path_str)
+
+
+def _christmas_svg(name: str) -> QSvgRenderer | None:
+    svg_path = skin_icon_path(name, mode=theme_name(), skin=CHRISTMAS_SKIN, fallback=False)
+    if svg_path is None:
+        return None
+    renderer = _cached_svg_renderer(str(svg_path))
+    return renderer if renderer.isValid() else None
+
+
+def _draw_card_santa_hat(painter: QPainter, rect: QRectF, *, angle_deg: float = -20.0) -> None:
+    """Paint a crisp tilted Santa hat from skin SVG with palette-token fallback."""
+    if rect.width() <= 2.0 or rect.height() <= 2.0:
+        return
+    w, h = rect.width(), rect.height()
+    local = QRectF(-w * 0.5, -h * 0.5, w, h)
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.translate(rect.center())
+    painter.rotate(angle_deg)
+
+    renderer = _christmas_svg('santa-hat')
+    if renderer is not None:
+        renderer.render(painter, local)
+        painter.restore()
+        return
+
+    pal = theme()
+    dark = theme_name() == 'dark'
+    accent = QColor(pal['accent'])
+    outline = QColor(pal['accentLine'] if dark else pal['ink'])
+    fur = QColor(pal['accentInk'] if dark else pal['paper'])
+    brim_stroke = QColor(pal['paper'] if dark else pal['ink'])
+    sx, sy = w / 24.0, h / 24.0
+
+    def pt(x: float, y: float) -> QPointF:
+        return QPointF(-w * 0.5 + x * sx, -h * 0.5 + y * sy)
+
+    cone = QPainterPath()
+    cone.moveTo(pt(4.6, 15.4))
+    cone.cubicTo(pt(5.4, 9.6), pt(8.8, 5.2), pt(13.0, 5.4))
+    cone.cubicTo(pt(16.0, 5.5), pt(18.2, 7.8), pt(19.4, 11.4))
+    cone.lineTo(pt(16.3, 12.4))
+    cone.cubicTo(pt(15.5, 10.5), pt(14.3, 9.7), pt(13.1, 10.1))
+    cone.cubicTo(pt(14.7, 11.8), pt(15.8, 13.6), pt(16.2, 15.4))
+    cone.closeSubpath()
+    painter.setBrush(accent)
+    painter.setPen(QPen(outline, max(0.9, 1.45 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawPath(cone)
+    painter.setBrush(fur)
+    painter.setPen(QPen(brim_stroke, max(0.85, 1.3 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawEllipse(pt(19.3, 13.2), 2.45 * sx, 2.45 * sy)
+    painter.drawRoundedRect(QRectF(pt(3.2, 15.0), pt(17.4, 19.4)), 2.2 * sx, 2.2 * sy)
+    painter.restore()
+
+
+def _draw_card_holly(painter: QPainter, rect: QRectF, *, angle_deg: float = 12.0) -> None:
+    """Paint a crisp corner holly sprig from skin SVG with palette-token fallback."""
+    if rect.width() <= 2.0 or rect.height() <= 2.0:
+        return
+    w, h = rect.width(), rect.height()
+    local = QRectF(-w * 0.5, -h * 0.5, w, h)
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.translate(rect.center())
+    if angle_deg:
+        painter.rotate(angle_deg)
+
+    renderer = _christmas_svg('holly')
+    if renderer is not None:
+        renderer.render(painter, local)
+        painter.restore()
+        return
+
+    pal = theme()
+    dark = theme_name() == 'dark'
+    pine = QColor(pal['pine'])
+    berry = QColor(pal['accentLine'] if dark else pal['accent'])
+    stroke = QColor(pal['paper'] if dark else pal['ink'])
+    painter.setBrush(pine)
+    painter.setPen(QPen(stroke, max(0.85, w * 0.06), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    for sign in (-1.0, 1.0):
+        leaf = QPainterPath()
+        leaf.moveTo(0.0, 0.0)
+        leaf.cubicTo(sign * w * 0.20, -h * 0.24, sign * w * 0.44, -h * 0.14, sign * w * 0.46, h * 0.12)
+        leaf.cubicTo(sign * w * 0.30, h * 0.26, sign * w * 0.12, h * 0.22, 0.0, 0.0)
+        painter.drawPath(leaf)
+    painter.setBrush(berry)
+    for bx, by, br in ((-0.10, 0.02, 0.10), (0.10, 0.02, 0.10), (0.0, -0.11, 0.11)):
+        painter.drawEllipse(QPointF(bx * w, by * h), br * w, br * h)
+    painter.restore()
+
+
+class _SeasonalCardDecorOverlay(QWidget):
+    """Mouse-transparent top overlay painting Santa hat & holly corner accents on SeasonalNoticeCard."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setGeometry(parent.rect())
+
+    def paintEvent(self, event) -> None:
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 36.0 or h <= 24.0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        # Tilted Santa hat perched on top-left corner right alongside the pine tree badge.
+        hat_sz = 22.0
+        _draw_card_santa_hat(painter, QRectF(4.0, 0.5, hat_sz, hat_sz), angle_deg=-20.0)
+        # Tiny holly sprig accent in the top-right corner clear of card copy.
+        holly_sz = 18.0
+        _draw_card_holly(painter, QRectF(w - holly_sz - 4.0, 3.5, holly_sz, holly_sz), angle_deg=12.0)
+        painter.end()
 
 
 class _SeasonalTreeIcon(QWidget):
@@ -376,6 +494,7 @@ class SeasonalNoticeCard(QFrame):
         layout.setSpacing(10)
 
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 14, 0)
         header.setSpacing(10)
         badge = QFrame(self)
         badge.setObjectName('seasonalBadge')
@@ -420,6 +539,9 @@ class SeasonalNoticeCard(QFrame):
 
         layout.addWidget(self._actions_container)
 
+        self._decor_overlay = _SeasonalCardDecorOverlay(self)
+        self._decor_overlay.raise_()
+
         apply_card_shadow(self, blur=20, y_offset=4)
         theme_changed.changed.connect(self._on_theme_changed)
 
@@ -437,7 +559,15 @@ class SeasonalNoticeCard(QFrame):
             return
         apply_card_shadow(self, blur=20, y_offset=4)
         self._tree_icon.update()
+        if hasattr(self, '_decor_overlay') and isValid(self._decor_overlay):
+            self._decor_overlay.update()
         self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_decor_overlay') and isValid(self._decor_overlay):
+            self._decor_overlay.setGeometry(self.rect())
+            self._decor_overlay.raise_()
 
     def paintEvent(self, event):
         super().paintEvent(event)

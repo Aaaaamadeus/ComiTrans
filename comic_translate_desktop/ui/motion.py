@@ -8,6 +8,7 @@ transitions, and monochrome shimmer bars.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from weakref import ref as weakref
 
@@ -32,6 +33,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -41,6 +43,7 @@ from PySide6.QtGui import (
     QPolygonF,
     QRadialGradient,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -170,88 +173,174 @@ def pulse_color() -> QColor:
     return _theme_color('candle' if _is_christmas() else 'ink')
 
 
-def _paint_ribbon_bow(painter: QPainter, cx: float, cy: float, color: QColor, size: float = 6.0) -> None:
-    """Paint a crisp vector ribbon bow at the trailing end of a festive indicator."""
-    half = size * 0.5
-    loop_w = half * 1.05
-    loop_h = half * 0.78
+@lru_cache(maxsize=24)
+def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
+    return QSvgRenderer(path_str)
 
-    left_loop = QPainterPath()
-    left_loop.moveTo(cx, cy)
-    left_loop.cubicTo(
-        cx - loop_w * 0.35, cy - loop_h * 1.15,
-        cx - loop_w * 1.15, cy - loop_h * 0.75,
-        cx - loop_w, cy,
-    )
-    left_loop.cubicTo(
-        cx - loop_w * 1.15, cy + loop_h * 0.75,
-        cx - loop_w * 0.35, cy + loop_h * 0.95,
-        cx, cy,
-    )
 
-    right_loop = QPainterPath()
-    right_loop.moveTo(cx, cy)
-    right_loop.cubicTo(
-        cx + loop_w * 0.35, cy - loop_h * 1.15,
-        cx + loop_w * 1.15, cy - loop_h * 0.75,
-        cx + loop_w, cy,
-    )
-    right_loop.cubicTo(
-        cx + loop_w * 1.15, cy + loop_h * 0.75,
-        cx + loop_w * 0.35, cy + loop_h * 0.95,
-        cx, cy,
-    )
+def _skin_svg_renderer(name: str, *, skin: str = 'christmas') -> QSvgRenderer | None:
+    from .theme import skin_icon_path, theme_name
 
+    path = skin_icon_path(name, mode=theme_name(), skin=skin, fallback=False)
+    if path is None:
+        return None
+    renderer = _cached_svg_renderer(str(path))
+    return renderer if renderer.isValid() else None
+
+
+def _paint_ribbon_bow(painter: QPainter, cx: float, cy: float, color: QColor, size: float = 12.0) -> None:
+    """Paint a crisp, legible two-loop ribbon bow with tails at the trailing end of a festive bar."""
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
-    pen = QPen(color, 1.25, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-    painter.setPen(pen)
-    painter.setBrush(_with_alpha(color, 72))
-    painter.drawPath(left_loop)
-    painter.drawPath(right_loop)
-    # Tiny crisp knot at center
-    painter.setPen(Qt.NoPen)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    renderer = _skin_svg_renderer('bow')
+    if renderer is not None:
+        half = size * 0.5
+        renderer.render(painter, QRectF(cx - half, cy - half, size, size))
+        painter.restore()
+        return
+
+    from .theme import theme_name
+
+    dark = theme_name() == 'dark'
+    outline = _theme_color('paper' if dark else 'ink')
+    accent_ink = _theme_color('accentInk')
+    half = size * 0.5
+    loop_w = half * 0.96
+    loop_h = half * 0.68
+
+    # Swallowtail ribbon tails hanging slightly below the knot
+    painter.setPen(QPen(outline, max(0.85, size * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     painter.setBrush(color)
-    painter.drawEllipse(QPointF(cx, cy), 1.35, 1.35)
+    for sign in (-1.0, 1.0):
+        tail = QPolygonF([
+            QPointF(cx, cy + half * 0.08),
+            QPointF(cx + sign * loop_w * 0.72, cy + half * 0.96),
+            QPointF(cx + sign * loop_w * 0.34, cy + half * 0.84),
+            QPointF(cx + sign * loop_w * 0.16, cy + half * 1.02),
+        ])
+        painter.drawPolygon(tail)
+
+    # Plump double ribbon loops with crisp outline
+    for sign in (-1.0, 1.0):
+        loop = QPainterPath()
+        loop.moveTo(cx, cy)
+        loop.cubicTo(
+            cx + sign * loop_w * 0.34, cy - loop_h * 1.18,
+            cx + sign * loop_w * 1.14, cy - loop_h * 0.72,
+            cx + sign * loop_w, cy,
+        )
+        loop.cubicTo(
+            cx + sign * loop_w * 1.12, cy + loop_h * 0.74,
+            cx + sign * loop_w * 0.34, cy + loop_h * 0.92,
+            cx, cy,
+        )
+        painter.drawPath(loop)
+
+    # Tiny highlight creases inside loops
+    painter.setPen(QPen(_with_alpha(accent_ink, 170), max(0.75, size * 0.065), Qt.SolidLine, Qt.RoundCap))
+    painter.drawLine(QPointF(cx - loop_w * 0.58, cy - loop_h * 0.12), QPointF(cx - loop_w * 0.25, cy + loop_h * 0.05))
+    painter.drawLine(QPointF(cx + loop_w * 0.58, cy - loop_h * 0.12), QPointF(cx + loop_w * 0.25, cy + loop_h * 0.05))
+
+    # Crisp knot at center
+    knot_r = max(1.6, size * 0.14)
+    painter.setPen(QPen(outline, max(0.8, size * 0.075), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(color)
+    painter.drawRoundedRect(QRectF(cx - knot_r, cy - knot_r, knot_r * 2.0, knot_r * 2.0), 1.0, 1.0)
     painter.restore()
 
 
-def _paint_primary_ribbon_fold(painter: QPainter, r: QRectF) -> None:
-    """Paint a subtle top-left gift ribbon corner fold on Christmas primary buttons."""
-    fold = min(13.0, max(9.0, r.height() * 0.34))
+def _paint_primary_ribbon_fold(painter: QPainter, r: QRectF, btn: QAbstractButton | None = None) -> None:
+    """Paint a crisp miniature tilted Santa hat in the top-left inside corner of primary buttons."""
+    if r.width() < 34.0 or r.height() < 18.0:
+        return
+    from .theme import theme_name
+
+    dark = theme_name() == 'dark'
     candle = _theme_color('candle')
+    accent = _theme_color('accent')
+    accent_line = _theme_color('accentLine')
     accent_ink = _theme_color('accentInk')
     accent_hover = _theme_color('accentHover')
     paper = _theme_color('paper')
-    # On light mode candle is deep gold; soften with accentInk so it reads as warm satin ribbon.
-    ribbon_tone = _mix_color(candle, accent_ink, 0.52) if paper.lightness() > 128 else candle
+    ink = _theme_color('ink')
+
+    # Keep the hat cleanly tucked in the top-left corner so it never covers button text.
+    hat_sz = min(18.0, max(13.5, r.height() * 0.48))
+    if btn is not None and isValid(btn):
+        label_text = btn.text().strip()
+        if label_text:
+            text_w = QFontMetricsF(btn.font()).horizontalAdvance(label_text)
+            if not btn.icon().isNull():
+                text_w += float(btn.iconSize().width()) + 4.0
+            left_gutter = max(0.0, (r.width() - text_w) * 0.5)
+            # Visible hat fills ~77% of its SVG box (with ~22% top padding); stay clear of glyphs.
+            max_clear = max(13.0, left_gutter + 2.5)
+            hat_sz = min(hat_sz, max_clear)
+
+    x0 = r.left() + 1.0
+    y0 = r.top() - min(1.8, hat_sz * 0.11)
+    hat_rect = QRectF(x0, y0, hat_sz, hat_sz)
+    sparkle_tone = candle if dark else _mix_color(candle, accent_ink, 0.58)
 
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    # Subtle contrast halo behind the miniature hat so it pops cleanly against the crimson button fill.
+    cushion_col = _with_alpha(paper if dark else accent_hover, 145 if dark else 155)
+    cushion = QRadialGradient(hat_rect.center() + QPointF(0.4, 0.8), hat_sz * 0.56)
+    cushion.setColorAt(0.0, cushion_col)
+    cushion.setColorAt(0.7, _with_alpha(cushion_col, int(cushion_col.alpha() * 0.45)))
+    cushion.setColorAt(1.0, _with_alpha(cushion_col, 0))
     painter.setPen(Qt.NoPen)
-    # Soft crease shadow under fold
-    crease = QPolygonF([
-        QPointF(r.left(), r.top()),
-        QPointF(r.left() + fold + 1.8, r.top()),
-        QPointF(r.left(), r.top() + fold + 1.8),
-    ])
-    painter.setBrush(_with_alpha(accent_hover, 150))
-    painter.drawPolygon(crease)
+    painter.setBrush(cushion)
+    painter.drawEllipse(hat_rect.center() + QPointF(0.4, 0.8), hat_sz * 0.56, hat_sz * 0.48)
 
-    # Diagonal folded ribbon band across the top-left corner
-    inner = max(3.5, fold * 0.42)
-    band = QPolygonF([
-        QPointF(r.left() + inner, r.top()),
-        QPointF(r.left() + fold, r.top()),
-        QPointF(r.left(), r.top() + fold),
-        QPointF(r.left(), r.top() + inner),
-    ])
-    painter.setBrush(_with_alpha(ribbon_tone, 228))
-    painter.drawPolygon(band)
+    # Render crisp tilted Santa hat from skin SVG (or palette-token fallback).
+    painter.save()
+    painter.translate(hat_rect.center())
+    painter.rotate(-16.0)
+    local = QRectF(-hat_sz * 0.5, -hat_sz * 0.5, hat_sz, hat_sz)
+    renderer = _skin_svg_renderer('santa-hat')
+    if renderer is not None:
+        renderer.render(painter, local)
+    else:
+        sx = hat_sz / 24.0
+        outline = accent_line if dark else ink
+        fur = accent_ink if dark else paper
+        brim_stroke = paper if dark else ink
 
-    # Crisp specular fold highlight edge
-    painter.setPen(QPen(_with_alpha(accent_ink, 185), 0.9, Qt.SolidLine, Qt.RoundCap))
-    painter.drawLine(QPointF(r.left() + 0.5, r.top() + fold - 0.5), QPointF(r.left() + fold - 0.5, r.top() + 0.5))
+        def pt(x: float, y: float) -> QPointF:
+            return QPointF(-hat_sz * 0.5 + x * sx, -hat_sz * 0.5 + y * sx)
+
+        cone = QPainterPath()
+        cone.moveTo(pt(4.6, 15.4))
+        cone.cubicTo(pt(5.4, 9.6), pt(8.8, 5.2), pt(13.0, 5.4))
+        cone.cubicTo(pt(16.0, 5.5), pt(18.2, 7.8), pt(19.4, 11.4))
+        cone.lineTo(pt(16.3, 12.4))
+        cone.cubicTo(pt(15.5, 10.5), pt(14.3, 9.7), pt(13.1, 10.1))
+        cone.cubicTo(pt(14.7, 11.8), pt(15.8, 13.6), pt(16.2, 15.4))
+        cone.closeSubpath()
+        painter.setBrush(accent)
+        painter.setPen(QPen(outline, max(0.9, 1.4 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(cone)
+        painter.setBrush(fur)
+        painter.setPen(QPen(brim_stroke, max(0.8, 1.2 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawEllipse(pt(19.3, 13.2), 2.5 * sx, 2.5 * sx)
+        painter.drawRoundedRect(QRectF(pt(3.2, 15.0), pt(17.4, 19.4)), 2.2 * sx, 2.2 * sx)
+    painter.restore()
+
+    # Tiny candle-gold sparkle dot near the pom-pom tip.
+    sp_x = min(r.right() - 3.0, hat_rect.right() - 0.5)
+    sp_y = max(r.top() + 3.0, hat_rect.top() + hat_sz * 0.30)
+    painter.setPen(QPen(_with_alpha(sparkle_tone, 210), 0.9, Qt.SolidLine, Qt.RoundCap))
+    painter.drawLine(QPointF(sp_x - 2.0, sp_y), QPointF(sp_x + 2.0, sp_y))
+    painter.drawLine(QPointF(sp_x, sp_y - 2.0), QPointF(sp_x, sp_y + 2.0))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(_with_alpha(accent_ink, 230))
+    painter.drawEllipse(QPointF(sp_x, sp_y), 0.9, 0.9)
     painter.restore()
 
 
@@ -628,7 +717,7 @@ class _RippleOverlay(QWidget):
         p.setClipPath(clip)
 
         if show_fold:
-            _paint_primary_ribbon_fold(p, r)
+            _paint_primary_ribbon_fold(p, r, self._target)
 
         # Hover state veil (Material 3 surface tint, strictly monochrome)
         if self._hover_alpha > 0.004:
@@ -1191,12 +1280,16 @@ class SlidingNavUnderline(QWidget):
         p.setBrush(accent_line)
         y = min(float(self.height()) - thickness, float(r.bottom()) - (thickness - 0.5))
         rx = self._cur_x + 2.0
-        rw = max(4.0, self._cur_w - (10.0 if christmas else 4.0))
+        rw = max(4.0, self._cur_w - (15.0 if christmas else 4.0))
         p.drawRoundedRect(QRectF(rx, y, rw, thickness), thickness * 0.5, thickness * 0.5)
         if christmas:
-            bow_x = min(float(self.width()) - 4.0, rx + rw + 2.5)
-            bow_y = max(3.5, y)
-            _paint_ribbon_bow(p, bow_x, bow_y, accent_line, size=6.0)
+            accent_ink = _theme_color('accentInk')
+            p.setPen(QPen(_with_alpha(accent_ink, 72), 0.75, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(rx + 2.0, y + 0.6), QPointF(rx + rw - 2.0, y + 0.6))
+            bow_size = 12.0
+            bow_x = min(float(self.width()) - bow_size * 0.5 - 0.5, rx + rw + 4.5)
+            bow_y = min(float(self.height()) - bow_size * 0.5 - 0.5, max(bow_size * 0.5, y + thickness * 0.5 - 1.0))
+            _paint_ribbon_bow(p, bow_x, bow_y, accent_line, size=bow_size)
         p.end()
 
 
@@ -1311,12 +1404,16 @@ class _SlidingTabIndicator(QWidget):
         p.setBrush(accent_line)
         y = min(float(self.height()) - thickness, float(rect.bottom()) - (thickness - 0.5))
         rx = self._cur_x + 2.0
-        rw = max(4.0, self._cur_w - (10.0 if christmas else 4.0))
+        rw = max(4.0, self._cur_w - (14.0 if christmas else 4.0))
         p.drawRoundedRect(QRectF(rx, y, rw, thickness), thickness * 0.5, thickness * 0.5)
         if christmas:
-            bow_x = min(float(self.width()) - 4.0, rx + rw + 2.5)
-            bow_y = max(3.5, y)
-            _paint_ribbon_bow(p, bow_x, bow_y, accent_line, size=6.0)
+            accent_ink = _theme_color('accentInk')
+            p.setPen(QPen(_with_alpha(accent_ink, 72), 0.75, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(rx + 2.0, y + 0.6), QPointF(rx + rw - 2.0, y + 0.6))
+            bow_size = 11.0
+            bow_x = min(float(self.width()) - bow_size * 0.5 - 0.5, rx + rw + 4.0)
+            bow_y = min(float(self.height()) - bow_size * 0.5 - 0.8, max(bow_size * 0.5, y + thickness * 0.5 - 2.0))
+            _paint_ribbon_bow(p, bow_x, bow_y, accent_line, size=bow_size)
         p.end()
 
 

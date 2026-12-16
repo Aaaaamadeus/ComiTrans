@@ -8,6 +8,7 @@ and pause looping animations when minimized or unfocused for 30 seconds.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 import random
 from typing import Callable, Hashable
@@ -35,6 +36,7 @@ from PySide6.QtGui import (
     QRadialGradient,
     QRegion,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
@@ -50,7 +52,7 @@ from shiboken6 import isValid
 from ..i18n import tr
 from . import theme as theme_module
 from .motion import _set_motion_frozen, reduced_motion, watch_motion_state
-from .theme import display_font, theme, theme_changed, theme_name, ui_font
+from .theme import display_font, skin_icon_path, theme, theme_changed, theme_name, ui_font
 
 DEFAULT_FESTIVE_SEED = 20261225
 UNFOCUSED_PAUSE_MS = 30_000
@@ -135,15 +137,210 @@ def _mix_color(c1: QColor, c2: QColor, t: float) -> QColor:
     )
 
 
-def _star_polygon(cx: float, cy: float, outer_r: float, inner_r: float, points: int = 5) -> QPolygonF:
+def _star_polygon(
+    cx: float,
+    cy: float,
+    outer_r: float,
+    inner_r: float,
+    points: int = 5,
+    start_angle: float = -math.pi * 0.5,
+) -> QPolygonF:
     verts: list[QPointF] = []
     step = math.pi / points
-    start = -math.pi * 0.5
     for idx in range(points * 2):
         radius = outer_r if idx % 2 == 0 else inner_r
-        angle = start + idx * step
+        angle = start_angle + idx * step
         verts.append(QPointF(cx + math.cos(angle) * radius, cy + math.sin(angle) * radius))
     return QPolygonF(verts)
+
+
+@lru_cache(maxsize=32)
+def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
+    return QSvgRenderer(path_str)
+
+
+def _skin_svg_renderer(name: str, *, skin: str = 'christmas') -> QSvgRenderer | None:
+    path = skin_icon_path(name, mode=theme_name(), skin=skin, fallback=False)
+    if path is None:
+        return None
+    renderer = _cached_svg_renderer(str(path))
+    return renderer if renderer.isValid() else None
+
+
+def _draw_santa_hat(
+    painter: QPainter,
+    rect: QRectF,
+    *,
+    angle_deg: float = -18.0,
+    shadow: bool = False,
+) -> None:
+    """Render a crisp tilted Santa hat from skin SVG with palette-token vector fallback."""
+    if rect.width() <= 2.0 or rect.height() <= 2.0:
+        return
+    pal = theme()
+    dark = theme_name() == 'dark'
+    w, h = rect.width(), rect.height()
+    local = QRectF(-w * 0.5, -h * 0.5, w, h)
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.translate(rect.center())
+    painter.rotate(angle_deg)
+
+    if shadow:
+        sh_col = QColor(pal['workspace'] if dark else pal['ink'])
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(_with_alpha(sh_col, 72 if dark else 34))
+        painter.drawEllipse(QPointF(0.0, h * 0.16), w * 0.42, h * 0.24)
+
+    renderer = _skin_svg_renderer('santa-hat')
+    if renderer is not None:
+        renderer.render(painter, local)
+        painter.restore()
+        return
+
+    # Crisp palette-token vector fallback (zero hardcoded colors).
+    accent = QColor(pal['accent'])
+    outline = QColor(pal['accentLine'] if dark else pal['ink'])
+    fur = QColor(pal['accentInk'] if dark else pal['paper'])
+    brim_stroke = QColor(pal['paper'] if dark else pal['ink'])
+    sx, sy = w / 24.0, h / 24.0
+
+    def pt(x: float, y: float) -> QPointF:
+        return QPointF(-w * 0.5 + x * sx, -h * 0.5 + y * sy)
+
+    cone = QPainterPath()
+    cone.moveTo(pt(4.6, 15.4))
+    cone.cubicTo(pt(5.4, 9.6), pt(8.8, 5.2), pt(13.0, 5.4))
+    cone.cubicTo(pt(16.0, 5.5), pt(18.2, 7.8), pt(19.4, 11.4))
+    cone.lineTo(pt(16.3, 12.4))
+    cone.cubicTo(pt(15.5, 10.5), pt(14.3, 9.7), pt(13.1, 10.1))
+    cone.cubicTo(pt(14.7, 11.8), pt(15.8, 13.6), pt(16.2, 15.4))
+    cone.closeSubpath()
+    painter.setBrush(accent)
+    painter.setPen(QPen(outline, max(1.0, 1.5 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawPath(cone)
+
+    painter.setBrush(fur)
+    painter.setPen(QPen(brim_stroke, max(0.9, 1.35 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.drawEllipse(pt(19.3, 13.2), 2.5 * sx, 2.5 * sy)
+    painter.drawRoundedRect(
+        QRectF(pt(3.2, 15.0), pt(17.4, 19.4)),
+        2.2 * sx,
+        2.2 * sy,
+    )
+    painter.restore()
+
+
+def _draw_holly_sprig(painter: QPainter, rect: QRectF, *, angle_deg: float = 0.0) -> None:
+    """Render a crisp holly sprig from skin SVG with palette-token vector fallback."""
+    if rect.width() <= 2.0 or rect.height() <= 2.0:
+        return
+    w, h = rect.width(), rect.height()
+    local = QRectF(-w * 0.5, -h * 0.5, w, h)
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.translate(rect.center())
+    if angle_deg:
+        painter.rotate(angle_deg)
+
+    renderer = _skin_svg_renderer('holly')
+    if renderer is not None:
+        renderer.render(painter, local)
+        painter.restore()
+        return
+
+    pal = theme()
+    dark = theme_name() == 'dark'
+    pine = QColor(pal['pine'])
+    berry = QColor(pal['accentLine'] if dark else pal['accent'])
+    stroke = QColor(pal['paper'] if dark else pal['ink'])
+    painter.setBrush(pine)
+    painter.setPen(QPen(stroke, max(0.85, w * 0.06), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    for sign in (-1.0, 1.0):
+        leaf = QPainterPath()
+        leaf.moveTo(0.0, 0.0)
+        leaf.cubicTo(sign * w * 0.20, -h * 0.24, sign * w * 0.44, -h * 0.14, sign * w * 0.46, h * 0.12)
+        leaf.cubicTo(sign * w * 0.30, h * 0.26, sign * w * 0.12, h * 0.22, 0.0, 0.0)
+        painter.drawPath(leaf)
+    painter.setBrush(berry)
+    for bx, by, br in ((-0.10, 0.02, 0.10), (0.10, 0.02, 0.10), (0.0, -0.11, 0.11)):
+        painter.drawEllipse(QPointF(bx * w, by * h), br * w, br * h)
+    painter.restore()
+
+
+def _draw_mini_bow(painter: QPainter, rect: QRectF) -> None:
+    """Render a crisp cranberry red ribbon bow from skin SVG with vector fallback."""
+    if rect.width() <= 2.0 or rect.height() <= 2.0:
+        return
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    renderer = _skin_svg_renderer('bow')
+    if renderer is not None:
+        renderer.render(painter, rect)
+        painter.restore()
+        return
+
+    pal = theme()
+    dark = theme_name() == 'dark'
+    accent = QColor(pal['accent'])
+    outline = QColor(pal['accentLine'] if dark else pal['ink'])
+    knot_fill = QColor(pal['accentLine'] if dark else pal['accent'])
+    cx, cy = rect.center().x(), rect.center().y()
+    hw, hh = rect.width() * 0.42, rect.height() * 0.34
+    painter.setBrush(accent)
+    painter.setPen(QPen(outline, max(0.9, rect.width() * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    # Ribbon tails
+    for sign in (-1.0, 1.0):
+        tail = QPolygonF([
+            QPointF(cx, cy + hh * 0.1),
+            QPointF(cx + sign * hw * 0.78, cy + hh * 1.12),
+            QPointF(cx + sign * hw * 0.36, cy + hh * 1.02),
+            QPointF(cx + sign * hw * 0.18, cy + hh * 1.24),
+        ])
+        painter.drawPolygon(tail)
+    # Left & right loops
+    for sign in (-1.0, 1.0):
+        loop = QPainterPath()
+        loop.moveTo(cx, cy)
+        loop.cubicTo(cx + sign * hw * 0.32, cy - hh * 1.05, cx + sign * hw * 1.12, cy - hh * 0.72, cx + sign * hw, cy)
+        loop.cubicTo(cx + sign * hw * 1.08, cy + hh * 0.68, cx + sign * hw * 0.32, cy + hh * 0.85, cx, cy)
+        painter.drawPath(loop)
+    painter.setBrush(knot_fill)
+    knot_r = max(1.6, rect.width() * 0.14)
+    painter.drawRoundedRect(QRectF(cx - knot_r, cy - knot_r, knot_r * 2.0, knot_r * 2.0), 1.0, 1.0)
+    painter.restore()
+
+
+def _draw_hanging_bauble_bubble(painter: QPainter, rect: QRectF) -> None:
+    """Render a tiny manga speech-bubble bauble ornament for wide garland dips."""
+    if rect.width() <= 2.0 or rect.height() <= 2.0:
+        return
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    renderer = _skin_svg_renderer('bauble-bubble')
+    if renderer is not None:
+        renderer.render(painter, rect)
+        painter.restore()
+        return
+
+    pal = theme()
+    candle = QColor(pal['candle'])
+    fill = QColor(pal['elevated'])
+    stroke = QColor(pal['ink'])
+    cx = rect.center().x()
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(candle)
+    painter.drawRoundedRect(QRectF(cx - rect.width() * 0.18, rect.top(), rect.width() * 0.36, rect.height() * 0.24), 0.8, 0.8)
+    painter.setBrush(fill)
+    painter.setPen(QPen(stroke, 1.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    body = QRectF(rect.left() + 1.0, rect.top() + rect.height() * 0.22, rect.width() - 2.0, rect.height() * 0.68)
+    painter.drawEllipse(body)
+    painter.restore()
 
 
 def _draw_snowflake_vector(
@@ -153,13 +350,14 @@ def _draw_snowflake_vector(
     radius: float,
     color: QColor,
     angle_rad: float = 0.0,
+    core_color: QColor | None = None,
 ) -> None:
-    """Draw a crisp 6-point vector snowflake crystal centered at (cx, cy)."""
-    pen = QPen(color, max(0.85, radius * 0.30), Qt.SolidLine, Qt.RoundCap)
+    """Draw a crisp 6-point branched vector snowflake crystal with subtle diamond center."""
+    pen = QPen(color, max(0.85, radius * 0.25), Qt.SolidLine, Qt.RoundCap)
     painter.setPen(pen)
     painter.setBrush(Qt.NoBrush)
-    branch_start = radius * 0.52
-    branch_len = radius * 0.34
+    branch_start = radius * 0.54
+    branch_len = radius * 0.36
     for arm in range(3):
         theta = angle_rad + arm * (math.pi / 3.0)
         dx = math.cos(theta) * radius
@@ -169,11 +367,21 @@ def _draw_snowflake_vector(
             for sign in (-1.0, 1.0):
                 bx = cx + math.cos(theta) * branch_start * sign
                 by = cy + math.sin(theta) * branch_start * sign
-                for delta in (-0.65, 0.65):
+                for delta in (-0.64, 0.64):
                     tip_theta = theta + delta
                     tx = bx + math.cos(tip_theta) * branch_len * sign
                     ty = by + math.sin(tip_theta) * branch_len * sign
                     painter.drawLine(QPointF(bx, by), QPointF(tx, ty))
+    if radius >= 2.4:
+        diamond_r = radius * 0.32
+        diamond = QPolygonF([
+            QPointF(cx + math.cos(angle_rad + idx * (math.pi * 0.5)) * diamond_r,
+                    cy + math.sin(angle_rad + idx * (math.pi * 0.5)) * diamond_r)
+            for idx in range(4)
+        ])
+        painter.setPen(QPen(color, max(0.7, radius * 0.16), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.setBrush(core_color if core_color is not None else _with_alpha(color, 130))
+        painter.drawPolygon(diamond)
 
 
 class _FestiveOverlayBase(QWidget):
@@ -312,9 +520,11 @@ class _FestiveOverlayBase(QWidget):
 # ---------------------------------------------------------------------------
 
 class GarlandStrip(_FestiveOverlayBase):
-    """Thin string-light garland across the topbar bottom edge (12px height)."""
+    """Lush evergreen pine-bough garland across the topbar bottom edge (22px wide / 14px narrow)."""
 
-    HEIGHT = 12
+    WIDE_HEIGHT = 22
+    NARROW_HEIGHT = 14
+    HEIGHT = WIDE_HEIGHT
     NARROW_BREAKPOINT = 960
     FRAME_INTERVAL_MS = 33
 
@@ -329,20 +539,42 @@ class GarlandStrip(_FestiveOverlayBase):
         self._timer.setInterval(self.FRAME_INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
 
-        self.setFixedHeight(self.HEIGHT)
+        init_w = parent.width() if (parent is not None and isValid(parent) and parent.width() > 0) else self.NARROW_BREAKPOINT
+        self.setFixedHeight(self.height_for_width(init_w))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._rebuild_bulbs(max(1, self.width()))
+        self._rebuild_bulbs(max(1, init_w))
         self._sync_animation_state()
+
+    @classmethod
+    def height_for_width(cls, width: int) -> int:
+        return cls.WIDE_HEIGHT if width >= cls.NARROW_BREAKPOINT else cls.NARROW_HEIGHT
+
+    @classmethod
+    def swag_count_for_width(cls, width: int) -> int:
+        if width < cls.NARROW_BREAKPOINT:
+            return 0
+        if width < 1120:
+            return 3
+        if width < 1340:
+            return 4
+        return 5
 
     @classmethod
     def bulb_count_for_width(cls, width: int) -> int:
         if width < cls.NARROW_BREAKPOINT:
             return max(6, min(12, int(round(max(1, width) / 78.0))))
-        return max(14, min(24, int(round(width / 62.0))))
+        swags = cls.swag_count_for_width(width)
+        # 4 symmetric bulbs per swag (6 for 3 swags at 960-1119px) -> always 16..20 bulbs in wide mode.
+        per_swag = 6 if swags == 3 else 4
+        return swags * per_swag
 
     def uses_sag(self, width: int | None = None) -> bool:
         w = self.width() if width is None else int(width)
         return w >= self.NARROW_BREAKPOINT
+
+    def swag_count(self, width: int | None = None) -> int:
+        w = self.width() if width is None else int(width)
+        return self.swag_count_for_width(w)
 
     def bulb_count(self) -> int:
         return self._bulb_count
@@ -390,13 +622,21 @@ class GarlandStrip(_FestiveOverlayBase):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._rebuild_bulbs(max(1, self.width()))
+        w = max(1, self.width())
+        target_h = self.height_for_width(w)
+        if self.minimumHeight() != target_h or self.maximumHeight() != target_h:
+            self.setFixedHeight(target_h)
+        self._rebuild_bulbs(w)
+
+    def _swag_y(self, u: float, *, y_peak: float, y_dip: float) -> float:
+        return y_peak + (y_dip - y_peak) * 4.0 * u * (1.0 - u)
 
     def _wire_y(self, t: float, *, sag: bool) -> float:
         if not sag:
-            return 2.0
-        # Gentle shallow parabolic sag peaking at +2.4px in the center.
-        return 1.5 + 2.4 * 4.0 * t * (1.0 - t)
+            return 3.4
+        n_swags = max(3, self.swag_count())
+        u = (t * n_swags) % 1.0
+        return self._swag_y(u, y_peak=3.2, y_dip=10.6)
 
     def _bulb_brightness(self, idx: int, elapsed_ms: float) -> float:
         if idx not in self._breathing or not self._can_animate_loop():
@@ -404,6 +644,158 @@ class GarlandStrip(_FestiveOverlayBase):
         period_ms, phase = self._breathing[idx]
         wave = math.sin(math.tau * (elapsed_ms / period_ms) + phase)
         return 0.8 + 0.2 * wave
+
+    def _paint_pine_bough_segment(
+        self,
+        p: QPainter,
+        x0: float,
+        x1: float,
+        h: float,
+        *,
+        y_peak: float,
+        y_dip: float,
+        pine_dark: QColor,
+        pine_mid: QColor,
+        pine_light: QColor,
+        frost_tip: QColor,
+        shadow_col: QColor,
+        needle_len: float,
+        spine_w: float,
+    ) -> None:
+        span = max(1.0, x1 - x0)
+        sag_delta = y_dip - y_peak
+
+        # Soft drop shadow + lush dark pine spine along the curve.
+        spine = QPainterPath()
+        spine.moveTo(x0, y_peak)
+        if abs(sag_delta) > 0.1:
+            ctrl_y = 2.0 * y_dip - y_peak
+            spine.quadTo((x0 + x1) * 0.5, ctrl_y, x1, y_peak)
+        else:
+            spine.lineTo(x1, y_peak)
+
+        p.save()
+        p.translate(0.0, 1.1)
+        p.setPen(QPen(shadow_col, spine_w + 1.2, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(spine)
+        p.restore()
+
+        p.setPen(QPen(pine_dark, spine_w, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(spine)
+
+        # Layered evergreen pine needles splayed forward along the swag curve.
+        steps = max(10, int(span / 4.2))
+        pen_dark = QPen(pine_dark, max(1.15, spine_w * 0.42), Qt.SolidLine, Qt.RoundCap)
+        pen_mid = QPen(pine_mid, max(1.0, spine_w * 0.36), Qt.SolidLine, Qt.RoundCap)
+        pen_light = QPen(pine_light, max(0.85, spine_w * 0.28), Qt.SolidLine, Qt.RoundCap)
+        pen_frost = QPen(frost_tip, 0.85, Qt.SolidLine, Qt.RoundCap)
+
+        for i in range(steps + 1):
+            u = i / float(steps)
+            px = x0 + u * span
+            py = self._swag_y(u, y_peak=y_peak, y_dip=y_dip)
+            dy_du = sag_delta * 4.0 * (1.0 - 2.0 * u)
+            tangent = math.atan2(dy_du, span)
+            # Deterministic subtle natural variation without frame jitter.
+            jitter = ((i * 37) % 7 - 3) * 0.045
+            scale = 0.86 + ((i * 19) % 5) * 0.07
+
+            # Pass 1: deeper dark back needles
+            p.setPen(pen_dark)
+            for side in (-1.0, 1.0):
+                ang = tangent + side * (0.82 + jitter)
+                ln = needle_len * 1.12 * scale
+                ex = px + math.cos(ang) * ln
+                ey = max(0.7, min(h - 1.2, py + math.sin(ang) * ln))
+                p.drawLine(QPointF(px, py), QPointF(ex, ey))
+
+            # Pass 2: rich mid-green needles
+            p.setPen(pen_mid)
+            for side in (-1.0, 1.0):
+                ang = tangent + side * (0.56 - jitter * 0.8)
+                ln = needle_len * 0.95 * scale
+                ex = px + math.cos(ang) * ln
+                ey = max(0.7, min(h - 1.2, py + math.sin(ang) * ln))
+                p.drawLine(QPointF(px, py), QPointF(ex, ey))
+
+            # Pass 3: sunlit/frosted highlight needle tips
+            if i % 2 == 0:
+                p.setPen(pen_light)
+                side = -1.0 if (i % 4 == 0) else 1.0
+                ang = tangent + side * (0.44 + jitter * 0.5)
+                ln = needle_len * 0.78 * scale
+                ex = px + math.cos(ang) * ln
+                ey = max(0.7, min(h - 1.2, py + math.sin(ang) * ln))
+                p.drawLine(QPointF(px, py), QPointF(ex, ey))
+
+            if i % 5 == 2:
+                p.setPen(pen_frost)
+                ang = tangent - 0.68
+                ln = needle_len * 0.56
+                ex = px + math.cos(ang) * ln
+                ey = max(0.8, min(h - 1.4, py + math.sin(ang) * ln))
+                p.drawLine(QPointF(px, py), QPointF(ex, ey))
+
+        # Subtle woven cord over spine so bulbs visibly hang from the garland.
+        p.setPen(QPen(_with_alpha(pine_dark, 200), 1.0, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(spine)
+
+    def _paint_bulb(
+        self,
+        p: QPainter,
+        bx: float,
+        wy: float,
+        *,
+        bulb_color: QColor,
+        socket_color: QColor,
+        glint_color: QColor,
+        outline_color: QColor,
+        brightness: float,
+        dark: bool,
+        wide: bool,
+        max_y: float,
+    ) -> None:
+        rx = 3.5 if wide else 2.8
+        ry = 4.2 if wide else 3.4
+        sock_w = 3.2 if wide else 2.6
+        sock_h = 2.0 if wide else 1.6
+        sock_y = min(wy + 0.2, max_y - ry * 2.0 - sock_h - 0.8)
+        cy = min(sock_y + sock_h + ry - 0.4, max_y - ry - 0.7)
+
+        # Warm glowing radial halo around lit bulb
+        halo_r = (8.4 if wide else 6.0) + 1.6 * max(0.0, (brightness - 0.6) / 0.4)
+        halo_peak = int(round((145 if dark else 88) * brightness))
+        halo = QRadialGradient(QPointF(bx, cy), halo_r)
+        halo.setColorAt(0.0, _with_alpha(bulb_color, halo_peak))
+        halo.setColorAt(0.52, _with_alpha(bulb_color, int(halo_peak * 0.42)))
+        halo.setColorAt(1.0, _with_alpha(bulb_color, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(bx, cy), halo_r, halo_r)
+
+        # Mini dark-gold bulb socket
+        p.setBrush(socket_color)
+        p.setPen(QPen(_with_alpha(outline_color, 130), 0.6))
+        p.drawRoundedRect(QRectF(bx - sock_w * 0.5, sock_y, sock_w, sock_h), 0.7, 0.7)
+
+        # Luminous rounded Christmas bulb body with subtle radial highlight
+        body_alpha = int(round(255 * (0.72 + 0.28 * brightness)))
+        bright_core = _mix_color(bulb_color, glint_color, 0.36 + 0.14 * max(0.0, (brightness - 0.6) / 0.4))
+        body_grad = QRadialGradient(QPointF(bx - rx * 0.25, cy - ry * 0.25), max(rx, ry) * 1.15)
+        body_grad.setColorAt(0.0, _with_alpha(bright_core, body_alpha))
+        body_grad.setColorAt(0.75, _with_alpha(bulb_color, body_alpha))
+        body_grad.setColorAt(1.0, _with_alpha(_mix_color(bulb_color, outline_color, 0.22), body_alpha))
+        p.setBrush(body_grad)
+        p.setPen(QPen(_with_alpha(outline_color, 115 if not dark else 90), 0.75))
+        p.drawEllipse(QPointF(bx, cy), rx, ry)
+
+        # Crisp specular highlight dot
+        p.setPen(Qt.NoPen)
+        p.setBrush(_with_alpha(glint_color, int(round(210 * brightness))))
+        p.drawEllipse(QPointF(bx - rx * 0.32, cy - ry * 0.30), max(0.85, rx * 0.26), max(0.85, ry * 0.24))
 
     def paintEvent(self, event) -> None:
         if not is_christmas_decor():
@@ -420,84 +812,193 @@ class GarlandStrip(_FestiveOverlayBase):
         pal = theme()
         dark = theme_name() == 'dark'
         bulbs = festive_bulb_colors(pal)
-        wire_color = _with_alpha(QColor(pal['ruleStrong']), 185 if dark else 160)
-        socket_color = QColor(pal['secondary'])
+        pine = QColor(pal['pine'])
+        paper = QColor(pal['paper'])
+        workspace = QColor(pal['workspace'])
+        ink = QColor(pal['ink'])
+        candle = QColor(pal['candle'])
+        snow = QColor(pal['snow'])
+        secondary = QColor(pal['secondary'])
         glint_color = QColor(pal['accentInk'])
-        sag = self.uses_sag(int(w))
-        margin = min(22.0, w * 0.06)
-        span = max(1.0, w - 2.0 * margin)
+
+        pine_dark = _mix_color(pine, workspace if dark else ink, 0.46 if dark else 0.38)
+        pine_mid = pine
+        pine_light = _mix_color(pine, snow if dark else candle, 0.28 if dark else 0.20)
+        frost_tip = _with_alpha(snow, 150 if dark else 135)
+        shadow_col = _with_alpha(workspace if dark else ink, 64 if dark else 34)
+        socket_color = _mix_color(candle, secondary, 0.38)
+        outline_color = paper if dark else ink
+
+        wide = self.uses_sag(int(w))
+        elapsed_ms = float(self._clock.elapsed()) if self._clock.isValid() else 0.0
 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
 
-        # Draw thin slightly sagging (or straight on narrow widths) wire.
-        wire = QPainterPath()
-        wire.moveTo(0.0, self._wire_y(0.0, sag=sag))
-        if sag:
-            mid_y = self._wire_y(0.5, sag=True)
-            # Quadratic Bezier control point so midpoint hits mid_y.
-            ctrl_y = 2.0 * mid_y - self._wire_y(0.0, sag=True)
-            wire.quadTo(w * 0.5, ctrl_y, w, self._wire_y(1.0, sag=True))
+        if wide:
+            n_swags = max(3, self.swag_count(int(w)))
+            swag_w = w / float(n_swags)
+            y_peak = 3.2
+            y_dip = min(10.8, h * 0.49)
+
+            # 1. Draw 3-5 lush evergreen pine-bough festoon swags.
+            for s in range(n_swags):
+                self._paint_pine_bough_segment(
+                    p,
+                    s * swag_w,
+                    (s + 1) * swag_w,
+                    h,
+                    y_peak=y_peak,
+                    y_dip=y_dip,
+                    pine_dark=pine_dark,
+                    pine_mid=pine_mid,
+                    pine_light=pine_light,
+                    frost_tip=frost_tip,
+                    shadow_col=shadow_col,
+                    needle_len=4.6,
+                    spine_w=3.4,
+                )
+
+            # 2. Hang larger, brighter bulbs along each swag (avoiding peaks & center dip ornaments).
+            u_slots = (0.14, 0.26, 0.38, 0.62, 0.74, 0.86) if n_swags == 3 else (0.17, 0.34, 0.66, 0.83)
+            bulb_idx = 0
+            for s in range(n_swags):
+                x0 = s * swag_w
+                for u in u_slots:
+                    bx = x0 + u * swag_w
+                    wy = self._swag_y(u, y_peak=y_peak, y_dip=y_dip)
+                    brightness = self._bulb_brightness(bulb_idx, elapsed_ms)
+                    bulb_color = bulbs[bulb_idx % len(bulbs)]
+                    self._paint_bulb(
+                        p,
+                        bx,
+                        wy,
+                        bulb_color=bulb_color,
+                        socket_color=socket_color,
+                        glint_color=glint_color,
+                        outline_color=outline_color,
+                        brightness=brightness,
+                        dark=dark,
+                        wide=True,
+                        max_y=h,
+                    )
+                    bulb_idx += 1
+
+            # 3. Tuck tiny hanging golden stars & mini speech-bubble ornaments into each swag dip.
+            for s in range(n_swags):
+                dip_x = (s + 0.5) * swag_w
+                if s % 2 == 0:
+                    # Hanging golden star with warm halo
+                    star_cy = min(h - 4.8, y_dip + 5.8)
+                    p.setPen(QPen(_with_alpha(candle, 210), 1.0, Qt.SolidLine, Qt.RoundCap))
+                    p.drawLine(QPointF(dip_x, y_dip - 0.5), QPointF(dip_x, star_cy - 3.4))
+                    star_halo = QRadialGradient(QPointF(dip_x, star_cy), 6.4)
+                    star_halo.setColorAt(0.0, _with_alpha(candle, 115 if dark else 68))
+                    star_halo.setColorAt(1.0, _with_alpha(candle, 0))
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(star_halo)
+                    p.drawEllipse(QPointF(dip_x, star_cy), 6.4, 6.4)
+                    p.setBrush(candle)
+                    p.setPen(QPen(_with_alpha(outline_color, 90), 0.55))
+                    p.drawPolygon(_star_polygon(dip_x, star_cy, 4.1, 1.85, points=5))
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(_with_alpha(glint_color, 185))
+                    p.drawEllipse(QPointF(dip_x, star_cy), 1.0, 1.0)
+                else:
+                    # Mini speech-bubble bauble ornament
+                    orn_sz = min(12.0, h - y_dip + 1.0)
+                    orn_y = min(h - orn_sz - 0.3, y_dip - 0.6)
+                    orn_rect = QRectF(dip_x - orn_sz * 0.5, orn_y, orn_sz, orn_sz)
+                    _draw_hanging_bauble_bubble(p, orn_rect)
+
+            # 4. Crisp miniature cranberry red bows perched at every swag peak (plus neat end bows).
+            bow_sz = min(14.0, h - 2.0)
+            for k in range(1, n_swags):
+                peak_x = k * swag_w
+                _draw_mini_bow(p, QRectF(peak_x - bow_sz * 0.5, 0.4, bow_sz, bow_sz))
+            edge_bow = min(12.0, h - 3.0)
+            _draw_mini_bow(p, QRectF(2.0, 0.6, edge_bow, edge_bow))
+            _draw_mini_bow(p, QRectF(w - edge_bow - 2.0, 0.6, edge_bow, edge_bow))
         else:
-            wire.lineTo(w, self._wire_y(1.0, sag=False))
-        p.setPen(QPen(wire_color, 1.1, Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(wire)
-
-        elapsed_ms = float(self._clock.elapsed()) if self._clock.isValid() else 0.0
-        for idx in range(count):
-            t = (idx + 0.5) / float(count)
-            bx = margin + t * span
-            wy = self._wire_y(t, sag=sag)
-            brightness = self._bulb_brightness(idx, elapsed_ms)
-            bulb_color = bulbs[idx % len(bulbs)]
-
-            # Tiny bulb socket on the wire
-            p.setPen(Qt.NoPen)
-            p.setBrush(socket_color)
-            p.drawRoundedRect(QRectF(bx - 1.2, wy - 0.3, 2.4, 1.5), 0.5, 0.5)
-
-            # Soft radial halo around lit bulb
-            cy = wy + 3.6
-            halo_r = 4.8 + 1.1 * (brightness - 0.6) / 0.4
-            halo_peak = int(round((115 if dark else 68) * brightness))
-            halo = QRadialGradient(QPointF(bx, cy), halo_r)
-            halo.setColorAt(0.0, _with_alpha(bulb_color, halo_peak))
-            halo.setColorAt(0.55, _with_alpha(bulb_color, int(halo_peak * 0.38)))
-            halo.setColorAt(1.0, _with_alpha(bulb_color, 0))
-            p.setBrush(halo)
-            p.drawEllipse(QPointF(bx, cy), halo_r, halo_r)
-
-            # Crisp rounded bulb body
-            body_alpha = int(round(255 * (0.65 + 0.35 * brightness)))
-            body = _mix_color(bulb_color, glint_color, 0.18 * (brightness - 0.6) / 0.4)
-            p.setBrush(_with_alpha(body, body_alpha))
-            p.drawEllipse(QPointF(bx, cy), 2.1, 2.5)
-
-            # Subtle specular highlight dot
-            p.setBrush(_with_alpha(glint_color, int(round(160 * brightness))))
-            p.drawEllipse(QPointF(bx - 0.65, cy - 0.75), 0.65, 0.65)
+            # Narrow (<960px): compact 14px straight evergreen pine trim + bright bulbs + mini bows.
+            y_trim = 3.2
+            self._paint_pine_bough_segment(
+                p,
+                0.0,
+                w,
+                h,
+                y_peak=y_trim,
+                y_dip=y_trim,
+                pine_dark=pine_dark,
+                pine_mid=pine_mid,
+                pine_light=pine_light,
+                frost_tip=frost_tip,
+                shadow_col=shadow_col,
+                needle_len=3.1,
+                spine_w=2.4,
+            )
+            margin = min(18.0, w * 0.05)
+            span = max(1.0, w - 2.0 * margin)
+            for idx in range(count):
+                t = (idx + 0.5) / float(count)
+                bx = margin + t * span
+                brightness = self._bulb_brightness(idx, elapsed_ms)
+                bulb_color = bulbs[idx % len(bulbs)]
+                self._paint_bulb(
+                    p,
+                    bx,
+                    y_trim,
+                    bulb_color=bulb_color,
+                    socket_color=socket_color,
+                    glint_color=glint_color,
+                    outline_color=outline_color,
+                    brightness=brightness,
+                    dark=dark,
+                    wide=False,
+                    max_y=h,
+                )
+            # Small bows tucked strictly in gaps between bulbs (never colliding on odd bulb counts).
+            bow_sz = min(10.5, h - 1.5)
+            bow_xs: list[float] = [max(bow_sz * 0.5 + 1.0, margin * 0.45), min(w - bow_sz * 0.5 - 1.0, w - margin * 0.45)]
+            if count >= 8:
+                g_left = max(1, count // 3)
+                g_right = min(count - 1, count - g_left)
+                bow_xs.append(margin + (g_left / float(count)) * span)
+                if g_right != g_left:
+                    bow_xs.append(margin + (g_right / float(count)) * span)
+            elif count >= 4:
+                bow_xs.append(margin + ((count // 2) / float(count)) * span)
+            for bx in bow_xs:
+                _draw_mini_bow(p, QRectF(bx - bow_sz * 0.5, 0.3, bow_sz, bow_sz))
         p.end()
 
 
 # ---------------------------------------------------------------------------
-# 2. Brand Wordmark Gold Star Ornament
+# 2. Brand Wordmark Santa Hat ('C') + Gold Star ('i') Ornament
 # ---------------------------------------------------------------------------
 
 class BrandOrnament(_FestiveOverlayBase):
-    """Paints a candle-gold 5-point star over the 'i' dot of the ComiTrans wordmark."""
+    """Paints a tilted Santa hat on 'C' and candle-gold 5-point star on 'i' of ComiTrans."""
 
     SPARKLE_INTERVAL_MS = 8_000
     SPARKLE_DURATION_MS = 300
     FRAME_INTERVAL_MS = 33
+    HAT_ANGLE_DEG = -18.0
 
     def __init__(self, target_label: QLabel, parent: QWidget | None = None) -> None:
         self._target = target_label
+        self._explicit_parent = parent is not None
+        self._watched_host: QWidget | None = None
         self._sparkling = False
         self._cooldown_timer: QTimer | None = None
         self._frame_timer: QTimer | None = None
 
-        host = target_label if parent is None else parent
+        if parent is not None:
+            host = parent
+        elif isValid(target_label) and target_label.parentWidget() is not None:
+            host = target_label.parentWidget()
+        else:
+            host = target_label
         super().__init__(host)
         self._sparkle_clock = QElapsedTimer()
 
@@ -510,15 +1011,63 @@ class BrandOrnament(_FestiveOverlayBase):
         self._frame_timer.setInterval(self.FRAME_INTERVAL_MS)
         self._frame_timer.timeout.connect(self._step_sparkle)
 
+        if host is not target_label and isValid(host):
+            self._watched_host = host
+            host.installEventFilter(self)
         if isValid(target_label):
             target_label.installEventFilter(self)
+            target_label.destroyed.connect(self._on_target_destroyed)
         self._sync_geometry()
         self.show()
         self.raise_()
         self._sync_animation_state()
 
+    def _on_target_destroyed(self) -> None:
+        if isValid(self):
+            self.deleteLater()
+
     def _all_timers(self) -> tuple[QTimer, ...]:
         return (self._cooldown_timer, self._frame_timer, self._unfocus_timer)
+
+    def _reparent_to_target_host(self) -> None:
+        if self._explicit_parent or not isValid(self) or not isValid(self._target):
+            return
+        new_host = self._target.parentWidget()
+        if new_host is None or not isValid(new_host) or new_host is self.parentWidget():
+            return
+        if self._watched_host is not None and isValid(self._watched_host):
+            self._watched_host.removeEventFilter(self)
+        was_visible = self._target.isVisible() or self.isVisible()
+        self.setParent(new_host)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self._watched_host = new_host
+        new_host.installEventFilter(self)
+        self._attach_window_watcher()
+        self._sync_geometry()
+        if was_visible:
+            self.show()
+            self.raise_()
+        self._sync_animation_state()
+
+    def _target_top_left_in_parent(self) -> QPoint:
+        parent = self.parentWidget()
+        if parent is None or parent is self._target or not isValid(self._target):
+            return QPoint(0, 0)
+        if self._target.parentWidget() is parent:
+            return self._target.pos()
+        win = parent.window()
+        if win is not None and self._target.window() is win:
+            return parent.mapFrom(win, self._target.mapTo(win, QPoint(0, 0)))
+        return parent.mapFromGlobal(self._target.mapToGlobal(QPoint(0, 0)))
+
+    def target_offset(self) -> QPointF:
+        """Return target_label's (0, 0) in BrandOrnament local coordinates."""
+        parent = self.parentWidget()
+        if parent is None or parent is self._target or not isValid(self._target):
+            return QPointF(0.0, 0.0)
+        tl = self._target_top_left_in_parent()
+        return QPointF(float(tl.x() - self.x()), float(tl.y() - self.y()))
 
     def _sync_geometry(self) -> None:
         if not isValid(self) or not isValid(self._target):
@@ -527,14 +1076,22 @@ class BrandOrnament(_FestiveOverlayBase):
         if parent is None or parent is self._target:
             rect = self._target.rect()
         else:
-            win = parent.window()
-            if win is not None and self._target.window() is win:
-                top_left = parent.mapFrom(win, self._target.mapTo(win, QPoint(0, 0)))
+            top_left = self._target_top_left_in_parent()
+            target_rect = QRect(top_left, self._target.size())
+            # Expand slightly upward & leftward for the tilted Santa hat perched on 'C',
+            # strictly clamped to the host container so it never clips off the window.
+            expanded = target_rect.adjusted(-10, -10, 4, 2)
+            parent_rect = parent.rect()
+            if not parent_rect.isEmpty():
+                rect = expanded.intersected(parent_rect)
+                if rect.isEmpty():
+                    rect = target_rect
             else:
-                top_left = parent.mapFromGlobal(self._target.mapToGlobal(QPoint(0, 0)))
-            rect = QRect(top_left, self._target.size())
+                rect = expanded
         if self.geometry() != rect:
             self.setGeometry(rect)
+        if parent is not None and parent is not self._target:
+            self.raise_()
 
     def _sync_animation_state(self) -> None:
         if not isValid(self) or self._cooldown_timer is None or self._frame_timer is None:
@@ -572,10 +1129,13 @@ class BrandOrnament(_FestiveOverlayBase):
     def eventFilter(self, watched: QObject | None, event: QEvent) -> bool:
         if watched is self._target and isValid(self):
             etype = event.type()
-            if etype in (QEvent.Resize, QEvent.Move, QEvent.FontChange, QEvent.LayoutRequest):
+            if etype == QEvent.ParentChange:
+                self._reparent_to_target_host()
+            elif etype in (QEvent.Resize, QEvent.Move, QEvent.FontChange, QEvent.LayoutRequest):
                 self._sync_geometry()
                 self.update()
             elif etype == QEvent.Show:
+                self._reparent_to_target_host()
                 self._sync_geometry()
                 self.show()
                 self.raise_()
@@ -584,37 +1144,91 @@ class BrandOrnament(_FestiveOverlayBase):
                 self._cooldown_timer.stop()
                 self._frame_timer.stop()
                 self._sparkling = False
+                if self.parentWidget() is not self._target:
+                    self.hide()
+        elif watched is self._watched_host and isValid(self):
+            if event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+                self._sync_geometry()
+                self.update()
         return super().eventFilter(watched, event)
 
-    def _locate_i_dot(self) -> tuple[QPointF, QRectF] | None:
-        """Locate the 'i' dot center and mask rect in overlay coordinates via QFontMetrics."""
+    def _text_origin_in_overlay(self) -> tuple[float, float, QFont, QFontMetricsF, str] | None:
         if not isValid(self._target):
             return None
         text = self._target.text()
-        idx = text.find('i')
-        if idx < 0:
+        if not text:
             return None
-
         font = self._target.font()
         fm = QFontMetricsF(font)
         contents = self._target.contentsRect()
         align = self._target.alignment()
+        offset = self.target_offset()
 
         total_w = fm.horizontalAdvance(text)
         if align & Qt.AlignHCenter:
-            text_x = float(contents.left()) + (float(contents.width()) - total_w) * 0.5
+            text_x = offset.x() + float(contents.left()) + (float(contents.width()) - total_w) * 0.5
         elif align & Qt.AlignRight:
-            text_x = float(contents.right()) - total_w
+            text_x = offset.x() + float(contents.right()) - total_w
         else:
-            text_x = float(contents.left())
+            text_x = offset.x() + float(contents.left())
 
         if align & Qt.AlignTop:
-            line_top = float(contents.top())
+            line_top = offset.y() + float(contents.top())
         elif align & Qt.AlignBottom:
-            line_top = float(contents.bottom()) - fm.height()
+            line_top = offset.y() + float(contents.bottom()) - fm.height()
         else:
-            line_top = float(contents.top()) + (float(contents.height()) - fm.height()) * 0.5
+            line_top = offset.y() + float(contents.top()) + (float(contents.height()) - fm.height()) * 0.5
         baseline_y = line_top + fm.ascent()
+        return (text_x, baseline_y, font, fm, text)
+
+    def _locate_c_glyph(self) -> QRectF | None:
+        """Locate the leading 'C' glyph bounds in overlay coordinates via QFontMetrics."""
+        origin = self._text_origin_in_overlay()
+        if origin is None:
+            return None
+        text_x, baseline_y, font, fm, text = origin
+        idx = text.find('C')
+        if idx < 0:
+            idx = next((i for i, ch in enumerate(text) if not ch.isspace()), -1)
+        if idx < 0:
+            return None
+        ch = text[idx]
+        prefix_w = fm.horizontalAdvance(text[:idx])
+        glyph_path = QPainterPath()
+        glyph_path.addText(0.0, 0.0, font, ch)
+        br = glyph_path.boundingRect()
+        if br.isEmpty():
+            br = fm.tightBoundingRect(ch)
+        if br.isEmpty():
+            return None
+        return QRectF(text_x + prefix_w + br.left(), baseline_y + br.top(), br.width(), br.height())
+
+    def hat_rect(self) -> QRectF | None:
+        """Return the tilted Santa hat bounding rect perched on the top-left crown of 'C'."""
+        c_rect = self._locate_c_glyph()
+        if c_rect is None:
+            return None
+        hat_size = max(18.0, min(26.0, c_rect.height() * 0.50))
+        # Position the brim center (43%, 72% of SVG viewBox) snugly on the upper-left curve of 'C'.
+        anchor_x = c_rect.left() + c_rect.width() * 0.34
+        anchor_y = c_rect.top() + c_rect.height() * 0.05
+        left = anchor_x - hat_size * 0.43
+        top = anchor_y - hat_size * 0.72
+        max_left = max(1.0, float(self.width()) - hat_size - 1.0)
+        max_top = max(0.5, float(self.height()) - hat_size - 0.5)
+        left = max(1.0, min(max_left, left))
+        top = max(0.5, min(max_top, top))
+        return QRectF(left, top, hat_size, hat_size)
+
+    def _locate_i_dot(self) -> tuple[QPointF, QRectF] | None:
+        """Locate the 'i' dot center and mask rect in overlay coordinates via QFontMetrics."""
+        origin = self._text_origin_in_overlay()
+        if origin is None:
+            return None
+        text_x, baseline_y, font, fm, text = origin
+        idx = text.find('i')
+        if idx < 0:
+            return None
 
         prefix = text[:idx]
         prefix_w = fm.horizontalAdvance(prefix)
@@ -665,59 +1279,68 @@ class BrandOrnament(_FestiveOverlayBase):
         if not is_christmas_decor():
             return
         located = self._locate_i_dot()
-        if located is None:
+        hat = self.hat_rect()
+        if located is None and hat is None:
             return
-        center, dot_rect = located
         pal = theme()
         dark = theme_name() == 'dark'
         candle = QColor(pal['candle'])
         highlight = QColor(pal['accentInk'])
         mask_bg = QColor(pal['paper'])
-        outer_r = max(5.0, min(8.5, max(dot_rect.width(), dot_rect.height()) * 0.62))
-        inner_r = outer_r * 0.44
 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.setPen(Qt.NoPen)
 
-        # Cleanly mask the original dark dot of 'i' without altering font glyphs.
-        mask_rect = dot_rect.adjusted(-1.2, -1.0, 1.2, 1.0)
-        p.setBrush(mask_bg)
-        p.drawEllipse(mask_rect)
+        # 1. Crisp tilted Santa hat perched right on the top-left crown of 'C'.
+        if hat is not None:
+            _draw_santa_hat(p, hat, angle_deg=self.HAT_ANGLE_DEG, shadow=True)
 
-        # Soft warm candle halo behind the star
-        halo_r = outer_r * 1.85
-        halo = QRadialGradient(center, halo_r)
-        halo.setColorAt(0.0, _with_alpha(candle, 120 if dark else 65))
-        halo.setColorAt(0.55, _with_alpha(candle, 40 if dark else 22))
-        halo.setColorAt(1.0, _with_alpha(candle, 0))
-        p.setBrush(halo)
-        p.drawEllipse(center, halo_r, halo_r)
+        # 2. Candle-gold 5-point star + 8s cross-sparkle on the 'i' dot.
+        if located is not None:
+            center, dot_rect = located
+            outer_r = max(5.0, min(8.5, max(dot_rect.width(), dot_rect.height()) * 0.62))
+            inner_r = outer_r * 0.44
 
-        # Crisp candle-gold 5-point star
-        star = _star_polygon(center.x(), center.y(), outer_r, inner_r, points=5)
-        p.setBrush(candle)
-        p.drawPolygon(star)
+            p.setPen(Qt.NoPen)
 
-        # Tiny bright star core glint
-        p.setBrush(_with_alpha(highlight, 175 if dark else 135))
-        p.drawEllipse(center, max(1.0, outer_r * 0.22), max(1.0, outer_r * 0.22))
+            # Cleanly mask the original dark dot of 'i' without altering font glyphs.
+            mask_rect = dot_rect.adjusted(-1.2, -1.0, 1.2, 1.0)
+            p.setBrush(mask_bg)
+            p.drawEllipse(mask_rect)
 
-        # Occasional 300ms 4-point cross-sparkle beside the star
-        if self._sparkling and self._can_animate_loop():
-            t = min(1.0, max(0.0, float(self._sparkle_clock.elapsed()) / self.SPARKLE_DURATION_MS))
-            strength = math.sin(math.pi * t)
-            if strength > 0.02:
-                sx = center.x() + outer_r * 0.95
-                sy = center.y() - outer_r * 0.85
-                arm = (3.4 + 2.2 * strength)
-                sp_color = _mix_color(candle, highlight, 0.55)
-                p.setPen(QPen(_with_alpha(sp_color, int(round(230 * strength))), 1.15, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(QPointF(sx - arm, sy), QPointF(sx + arm, sy))
-                p.drawLine(QPointF(sx, sy - arm), QPointF(sx, sy + arm))
-                p.setPen(Qt.NoPen)
-                p.setBrush(_with_alpha(highlight, int(round(215 * strength))))
-                p.drawEllipse(QPointF(sx, sy), 1.0, 1.0)
+            # Soft warm candle halo behind the star
+            halo_r = outer_r * 1.85
+            halo = QRadialGradient(center, halo_r)
+            halo.setColorAt(0.0, _with_alpha(candle, 120 if dark else 65))
+            halo.setColorAt(0.55, _with_alpha(candle, 40 if dark else 22))
+            halo.setColorAt(1.0, _with_alpha(candle, 0))
+            p.setBrush(halo)
+            p.drawEllipse(center, halo_r, halo_r)
+
+            # Crisp candle-gold 5-point star
+            star = _star_polygon(center.x(), center.y(), outer_r, inner_r, points=5)
+            p.setBrush(candle)
+            p.drawPolygon(star)
+
+            # Tiny bright star core glint
+            p.setBrush(_with_alpha(highlight, 175 if dark else 135))
+            p.drawEllipse(center, max(1.0, outer_r * 0.22), max(1.0, outer_r * 0.22))
+
+            # Occasional 300ms 4-point cross-sparkle beside the star
+            if self._sparkling and self._can_animate_loop():
+                t = min(1.0, max(0.0, float(self._sparkle_clock.elapsed()) / self.SPARKLE_DURATION_MS))
+                strength = math.sin(math.pi * t)
+                if strength > 0.02:
+                    sx = center.x() + outer_r * 0.95
+                    sy = center.y() - outer_r * 0.85
+                    arm = 3.4 + 2.2 * strength
+                    sp_color = _mix_color(candle, highlight, 0.55)
+                    p.setPen(QPen(_with_alpha(sp_color, int(round(230 * strength))), 1.15, Qt.SolidLine, Qt.RoundCap))
+                    p.drawLine(QPointF(sx - arm, sy), QPointF(sx + arm, sy))
+                    p.drawLine(QPointF(sx, sy - arm), QPointF(sx, sy + arm))
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(_with_alpha(highlight, int(round(215 * strength))))
+                    p.drawEllipse(QPointF(sx, sy), 1.0, 1.0)
         p.end()
 
 
@@ -737,7 +1360,7 @@ def attach_brand_ornament(label: QLabel) -> BrandOrnament:
 
 @dataclass(slots=True)
 class _SnowParticle:
-    layer: int  # 0=far (1.5px), 1=mid (2.5px), 2=near (4px 6-pt snowflake)
+    layer: int  # 0=far (2px dot), 1=mid (3.5px crystal/dot), 2=near (6-9px 6-pt snowflake)
     nx: float  # normalized horizontal position in [0, 1]
     ny: float  # normalized vertical position in [0, 1]
     speed_px: float
@@ -750,9 +1373,9 @@ class _SnowParticle:
 
 
 class SnowfallOverlay(_FestiveOverlayBase):
-    """Full-window mouse-transparent snowfall overlay with automatic exclusion zones."""
+    """Full-window mouse-transparent crystalline snowfall overlay with strict exclusion zones."""
 
-    MAX_PARTICLES = 60
+    MAX_PARTICLES = 84
     FRAME_INTERVAL_MS = 33
     _AUTO_EXCLUDE_TYPES = (QTextEdit, QPlainTextEdit, QLineEdit, QMenu)
 
@@ -794,11 +1417,11 @@ class SnowfallOverlay(_FestiveOverlayBase):
     def _init_particles(self, seed: int | None = None) -> None:
         rng = random.Random(seed) if seed is not None else random.Random()
         particles: list[_SnowParticle] = []
-        # 28 far (1.5px) + 20 mid (2.5px) + 12 near (4px 6-point snowflake) = 60 max
+        # 36 far (2px dot) + 28 mid (3.5px crystal/dot) + 20 near (6-9px 6-point snowflake) = 84 max
         specs = (
-            (0, 28, 16.0, 24.0, 5.0, 9.0, 0.75, 0.85),
-            (1, 20, 25.0, 36.0, 9.0, 14.0, 1.15, 1.35),
-            (2, 12, 33.0, 46.0, 13.0, 19.0, 2.0, 2.5),
+            (0, 36, 15.0, 23.0, 4.5, 9.0, 0.95, 1.2),
+            (1, 28, 24.0, 35.0, 8.5, 14.0, 1.65, 2.05),
+            (2, 20, 32.0, 46.0, 13.0, 19.0, 3.0, 4.5),
         )
         for layer, count, min_spd, max_spd, min_amp, max_amp, min_r, max_r in specs:
             for _ in range(count):
@@ -1073,12 +1696,21 @@ class SnowfallOverlay(_FestiveOverlayBase):
         pal = theme()
         dark = theme_name() == 'dark'
         snow_color = QColor(pal['snow'])
-        base_alpha = 230 if dark else 242  # 90% alpha white in dark, crisp ice-blue gray in light
-        layer_alphas = (
-            int(round(base_alpha * (0.55 if dark else 0.65))),
-            int(round(base_alpha * (0.78 if dark else 0.85))),
-            base_alpha,
-        )
+        ice_color = QColor(pal.get('ice', pal['snow']))
+
+        if dark:
+            far_col = _with_alpha(snow_color, 175)
+            mid_col = _with_alpha(snow_color, 218)
+            mid_core = _with_alpha(ice_color, 170)
+            near_col = _with_alpha(snow_color, 242)
+            near_core = _with_alpha(ice_color, 165)
+        else:
+            # Blend ice with snow so blue-white snowflakes read unmistakably on warm paper/workspace.
+            far_col = _with_alpha(_mix_color(ice_color, snow_color, 0.42), 148)
+            mid_col = _with_alpha(_mix_color(ice_color, snow_color, 0.28), 184)
+            mid_core = _with_alpha(snow_color, 224)
+            near_col = _with_alpha(_mix_color(ice_color, snow_color, 0.20), 216)
+            near_core = _with_alpha(snow_color, 232)
 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -1093,12 +1725,18 @@ class SnowfallOverlay(_FestiveOverlayBase):
             if any(rect.intersects(flake_box) for rect in exclusions):
                 continue
 
-            col = _with_alpha(snow_color, layer_alphas[flake.layer])
             if flake.layer == 2:
-                _draw_snowflake_vector(p, px, py, flake.radius, col, flake.rotation)
+                _draw_snowflake_vector(p, px, py, flake.radius, near_col, flake.rotation, core_color=near_core)
+            elif flake.layer == 1:
+                p.setPen(Qt.NoPen)
+                p.setBrush(mid_col)
+                p.drawEllipse(QPointF(px, py), flake.radius, flake.radius)
+                # Subtle crystalline sparkle center
+                p.setBrush(mid_core)
+                p.drawEllipse(QPointF(px, py), flake.radius * 0.48, flake.radius * 0.48)
             else:
                 p.setPen(Qt.NoPen)
-                p.setBrush(col)
+                p.setBrush(far_col)
                 p.drawEllipse(QPointF(px, py), flake.radius, flake.radius)
         p.end()
 
@@ -1112,10 +1750,11 @@ class _ConfettiDot:
     vx: float
     vy: float
     radius: float
-    color_idx: int  # 0=accent, 1=candle, 2=pine, 3=snow snowflake
+    color_idx: int  # 0=accent, 1=candle, 2=pine, 3=snow/ice snowflake
     rotation: float
     spin: float
     is_snowflake: bool
+    shape: str = 'dot'  # 'dot' | 'snowflake' | 'star'
     ox: float = 0.0
     oy: float = 0.0
 
@@ -1123,7 +1762,7 @@ class _ConfettiDot:
 class CelebrationOverlay(_FestiveOverlayBase):
     """Non-blocking completion burst (<=700ms confetti + manga speech bubble)."""
 
-    CONFETTI_COUNT = 36
+    CONFETTI_COUNT = 42
     CONFETTI_DURATION_MS = 680
     BUBBLE_HOLD_MS = 3_000
     BUBBLE_REDUCED_HOLD_MS = 2_000
@@ -1275,10 +1914,26 @@ class CelebrationOverlay(_FestiveOverlayBase):
             half_w = bubble.width() * 0.5
             half_h = bubble.height() * 0.5
             for idx in range(self.CONFETTI_COUNT):
-                is_flake = idx >= 28  # 28 halftone confetti dots + 8 snowflakes = 36
-                if idx < 22:
+                # 22 halftone dots + 10 6-point snowflakes + 10 tiny candle-gold 4-point stars = 42 pieces
+                if idx >= 32:
+                    shape = 'star'
+                    is_flake = False
+                    color_idx = 1
+                    radius = rng.uniform(3.4, 5.0)
+                elif idx >= 22:
+                    shape = 'snowflake'
+                    is_flake = True
+                    color_idx = 3
+                    radius = rng.uniform(3.4, 4.8)
+                else:
+                    shape = 'dot'
+                    is_flake = False
+                    color_idx = idx % 3
+                    radius = rng.uniform(2.6, 4.8)
+
+                if idx < 26:
                     # Top perimeter fan bursting upward & outward above the speech bubble.
-                    t_span = ((idx + rng.uniform(0.15, 0.85)) / 22.0) * 2.0 - 1.0
+                    t_span = ((idx + rng.uniform(0.15, 0.85)) / 26.0) * 2.0 - 1.0
                     ox = t_span * half_w * 0.96
                     oy = -half_h - rng.uniform(3.0, 9.0)
                     angle = math.atan2(-1.05, t_span * 1.15) + rng.uniform(-0.28, 0.28)
@@ -1295,11 +1950,12 @@ class CelebrationOverlay(_FestiveOverlayBase):
                 self._particles.append(_ConfettiDot(
                     vx=vx,
                     vy=vy,
-                    radius=rng.uniform(3.2, 4.4) if is_flake else rng.uniform(2.5, 4.8),
-                    color_idx=3 if is_flake else (idx % 3),
+                    radius=radius,
+                    color_idx=color_idx,
                     rotation=rng.uniform(0.0, math.tau),
                     spin=rng.uniform(-4.0, 4.0),
                     is_snowflake=is_flake,
+                    shape=shape,
                     ox=ox,
                     oy=oy,
                 ))
@@ -1385,18 +2041,21 @@ class CelebrationOverlay(_FestiveOverlayBase):
         dark = theme_name() == 'dark'
         accent = QColor(pal['accent'])
         accent_line = QColor(pal['accentLine'])
+        accent_ink = QColor(pal['accentInk'])
         candle = QColor(pal['candle'])
         pine = QColor(pal['pine'])
         snow = QColor(pal['snow'])
+        ice = QColor(pal.get('ice', pal['snow']))
         elevated = QColor(pal['elevated'])
         ink = QColor(pal['ink'])
         secondary = QColor(pal['secondary'])
-        confetti_palette = (accent, candle, pine, snow)
+        flake_tint = snow if dark else _mix_color(ice, snow, 0.22)
+        confetti_palette = (accent, candle, pine, flake_tint)
 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
 
-        # 1. Confetti burst (<= 680ms)
+        # 1. Confetti burst (<= 680ms): halftone dots, 6-pt snowflakes, and tiny gold 4-pt stars.
         if self._particles and self._elapsed_ms < self.CONFETTI_DURATION_MS:
             progress = max(0.0, min(1.0, self._elapsed_ms / float(self.CONFETTI_DURATION_MS)))
             t_sec = self._elapsed_ms / 1000.0
@@ -1409,8 +2068,15 @@ class CelebrationOverlay(_FestiveOverlayBase):
                     px = self._origin.x() + dot.ox + dot.vx * t_sec * drag
                     py = self._origin.y() + dot.oy + dot.vy * t_sec * drag + 0.5 * gravity * (t_sec ** 2)
                     col = _with_alpha(confetti_palette[dot.color_idx], alpha)
-                    if dot.is_snowflake:
-                        _draw_snowflake_vector(p, px, py, dot.radius, col, dot.rotation + dot.spin * t_sec)
+                    if dot.shape == 'snowflake' or dot.is_snowflake:
+                        core = _with_alpha(ice if dark else snow, int(alpha * 0.85))
+                        _draw_snowflake_vector(p, px, py, dot.radius, col, dot.rotation + dot.spin * t_sec, core_color=core)
+                    elif dot.shape == 'star':
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(col)
+                        p.drawPolygon(_star_polygon(px, py, dot.radius, dot.radius * 0.36, points=4, start_angle=dot.rotation + dot.spin * t_sec))
+                        p.setBrush(_with_alpha(accent_ink, int(alpha * 0.72)))
+                        p.drawEllipse(QPointF(px, py), max(0.8, dot.radius * 0.2), max(0.8, dot.radius * 0.2))
                     else:
                         p.setPen(Qt.NoPen)
                         p.setBrush(col)
@@ -1479,6 +2145,17 @@ class CelebrationOverlay(_FestiveOverlayBase):
             p.setPen(secondary)
             sub_rect = QRectF(inner.left(), inner.top() + head_h + 4.0, inner.width(), inner.height() - head_h - 4.0)
             p.drawText(sub_rect, Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, sub_text)
+
+            # Tilted Santa hat perched on top-left corner of speech bubble + holly sprig on bottom-right corner.
+            hat_sz = 28.0
+            hat_x = max(2.0, bubble.left() - hat_sz * 0.24)
+            hat_y = max(2.0, bubble.top() - hat_sz * 0.54)
+            _draw_santa_hat(p, QRectF(hat_x, hat_y, hat_sz, hat_sz), angle_deg=-22.0, shadow=True)
+
+            holly_sz = 22.0
+            holly_x = min(w - holly_sz - 2.0, bubble.right() - holly_sz * 0.68)
+            holly_y = min(h - holly_sz - 2.0, bubble.bottom() - holly_sz * 0.58)
+            _draw_holly_sprig(p, QRectF(holly_x, holly_y, holly_sz, holly_sz), angle_deg=12.0)
             p.restore()
 
         p.end()

@@ -55,6 +55,7 @@ from comic_translate_desktop.ui.motion import (
     set_pulse,
     set_reduced_motion,
 )
+from comic_translate_desktop.ui.seasonal import SeasonalNoticeCard
 from comic_translate_desktop.ui.theme import (
     apply_theme,
     brand_font,
@@ -122,7 +123,7 @@ class FestiveFxTests(unittest.TestCase):
         ui_dir = Path(__file__).resolve().parents[1] / 'comic_translate_desktop' / 'ui'
         hex_re = re.compile(r'#[0-9a-fA-F]{3,8}\b')
         rgb_re = re.compile(r'QColor\(\s*\d+\s*,\s*\d+\s*,\s*\d+')
-        for filename in ('festive.py', 'halftone.py', 'motion.py'):
+        for filename in ('festive.py', 'halftone.py', 'motion.py', 'seasonal.py'):
             src = (ui_dir / filename).read_text(encoding='utf-8')
             self.assertEqual(hex_re.findall(src), [], f'Hardcoded hex color found in {filename}')
             self.assertEqual(rgb_re.findall(src), [], f'Hardcoded RGB tuple found in {filename}')
@@ -165,32 +166,43 @@ class FestiveFxTests(unittest.TestCase):
         host = QWidget()
         host.resize(1280, 120)
         garland = GarlandStrip(host)
-        garland.setGeometry(0, 0, 1280, GarlandStrip.HEIGHT)
+        garland.setGeometry(0, 0, 1280, GarlandStrip.WIDE_HEIGHT)
         self.addCleanup(destroy_widget, host)
         host.show()
         QApplication.processEvents()
 
-        self.assertEqual(garland.height(), GarlandStrip.HEIGHT)
+        self.assertEqual(GarlandStrip.WIDE_HEIGHT, 22)
+        self.assertEqual(GarlandStrip.NARROW_HEIGHT, 14)
+        self.assertEqual(garland.height(), GarlandStrip.WIDE_HEIGHT)
+        self.assertIn(garland.swag_count(), range(3, 6))
         self.assertIn(garland.bulb_count(), range(14, 25))
         self.assertTrue(garland.uses_sag())
         self.assertIn(len(garland.breathing_indices()), (2, 3))
         self.assertEqual(len(festive_bulb_colors()), 4)
         self.assertTrue(garland._timer.isActive())
 
-        # Wide renders visible bulbs & wire in both light and dark Christmas.
+        # Wide renders lush evergreen pine boughs, bright bulbs, bows & gold ornaments in both light and dark.
         for mode in ('dark', 'light'):
             apply_theme(self.app, mode, skin='christmas')
             QApplication.processEvents()
             img = _render_transparent(garland)
-            self.assertGreater(_count_opaque_pixels(img), 40)
+            self.assertGreater(_count_opaque_pixels(img), 400)
+            self.assertTrue(_has_color_near(img, QColor(theme()['pine']), tolerance=42))
+            self.assertTrue(_has_color_near(img, QColor(theme()['accent']), tolerance=42))
+            self.assertTrue(_has_color_near(img, QColor(theme()['candle']), tolerance=45))
 
-        # Narrow widths (<960px) reduce bulb count and draw a straight wire (no sag).
+        # Narrow widths (<960px) auto-switch to 14px height, reduce bulb count, and draw straight pine trim.
         wide_count = garland.bulb_count()
-        garland.resize(820, GarlandStrip.HEIGHT)
+        garland.resize(820, GarlandStrip.WIDE_HEIGHT)
         QApplication.processEvents()
+        self.assertEqual(garland.height(), GarlandStrip.NARROW_HEIGHT)
         self.assertFalse(garland.uses_sag())
+        self.assertEqual(garland.swag_count(), 0)
         self.assertLess(garland.bulb_count(), wide_count)
         self.assertLess(garland.bulb_count(), 14)
+        narrow_img = _render_transparent(garland)
+        self.assertGreater(_count_opaque_pixels(narrow_img), 150)
+        self.assertTrue(_has_color_near(narrow_img, QColor(theme()['pine']), tolerance=42))
 
         # Reduced-motion and freeze stop the breathing loop (static lit).
         set_reduced_motion(True)
@@ -230,24 +242,40 @@ class FestiveFxTests(unittest.TestCase):
         apply_theme(self.app, 'light', skin='christmas')
         host = QWidget()
         host.resize(400, 120)
-        label = QLabel('ComiTrans', host)
+        # Attach before reparenting into host layout (matches MainWindow._build_ui order).
+        label = QLabel('ComiTrans')
         label.setFont(brand_font(40))
         label.setContentsMargins(0, 0, 12, 0)
-        label.adjustSize()
-        label.move(16, 16)
         ornament = attach_brand_ornament(label)
         self.assertIs(attach_brand_ornament(label), ornament)
+        label.setParent(host)
+        label.adjustSize()
+        label.move(20, 14)
         self.addCleanup(destroy_widget, host)
         host.show()
         QApplication.processEvents()
 
+        # Reparented to host so tilted Santa hat can expand cleanly without clipping off the window.
+        self.assertIs(ornament.parentWidget(), host)
+        self.assertTrue(host.rect().contains(ornament.geometry()))
+        self.assertLess(ornament.y(), label.y())
+
+        offset = ornament.target_offset()
         center = ornament.star_center()
         self.assertIsNotNone(center)
+        center_in_label = center - offset
         fm = QFontMetricsF(label.font())
-        self.assertGreater(center.x(), fm.horizontalAdvance('Com'))
-        self.assertLess(center.x(), fm.horizontalAdvance('Comi') + 4.0)
-        self.assertGreater(center.y(), 0.0)
-        self.assertLess(center.y(), label.height())
+        self.assertGreater(center_in_label.x(), fm.horizontalAdvance('Com'))
+        self.assertLess(center_in_label.x(), fm.horizontalAdvance('Comi') + 4.0)
+        self.assertGreater(center_in_label.y(), 0.0)
+        self.assertLess(center_in_label.y(), label.height())
+
+        # Tilted Santa hat rect perched neatly on the top-left crown of 'C' within overlay bounds.
+        hat = ornament.hat_rect()
+        self.assertIsNotNone(hat)
+        self.assertTrue(QRectF(ornament.rect()).contains(hat))
+        self.assertGreaterEqual(hat.width(), 18.0)
+        self.assertLess(hat.center().x() - offset.x(), fm.horizontalAdvance('Co'))
 
         # Sparkle cooldown timer active in normal Christmas mode, stops in reduced_motion/freeze.
         self.assertGreater(ornament.active_timer_count(), 0)
@@ -258,12 +286,13 @@ class FestiveFxTests(unittest.TestCase):
         set_festive_freeze(True, seed=20261225)
         self.assertEqual(ornament.active_timer_count(), 0)
 
-        # Star paints candle-gold pixels over the 'i' dot in both light and dark Christmas.
+        # Renders BOTH crimson Santa hat on 'C' and candle-gold star on 'i' in light & dark Christmas.
         for mode in ('light', 'dark'):
             apply_theme(self.app, mode, skin='christmas')
             QApplication.processEvents()
             img = _render_transparent(ornament)
             self.assertTrue(_has_color_near(img, QColor(theme()['candle']), tolerance=42))
+            self.assertTrue(_has_color_near(img, QColor(theme()['accent']), tolerance=42, rect=hat.toAlignedRect()))
 
         apply_theme(self.app, 'light', skin='')
         self.assertEqual(ornament.active_timer_count(), 0)
@@ -290,8 +319,12 @@ class FestiveFxTests(unittest.TestCase):
         host.show()
         QApplication.processEvents()
 
-        self.assertLessEqual(len(snow._particles), SnowfallOverlay.MAX_PARTICLES)
+        self.assertEqual(SnowfallOverlay.MAX_PARTICLES, 84)
+        self.assertEqual(len(snow._particles), SnowfallOverlay.MAX_PARTICLES)
         self.assertEqual({p.layer for p in snow._particles}, {0, 1, 2})
+        near_flakes = [p for p in snow._particles if p.layer == 2]
+        self.assertTrue(near_flakes)
+        self.assertTrue(all(3.0 <= p.radius <= 4.5 for p in near_flakes))
         self.assertTrue(snow._timer.isActive())
 
         # Exclusion checks: registered widget, rect provider, QLineEdit, QPlainTextEdit, QTextEdit.
@@ -385,12 +418,13 @@ class FestiveFxTests(unittest.TestCase):
         QApplication.sendEvent(host, QEvent(QEvent.WindowActivate))
         self.assertTrue(snow._timer.isActive())
 
-        # Light Christmas snowfall uses theme()['snow'] (ice-blue gray) visibly.
+        # Light Christmas snowfall blends ice + snow for clear visibility on warm paper/workspace.
         apply_theme(self.app, 'light', skin='christmas')
         set_festive_freeze(True, seed=20261225)
         light_snow_img = _render_transparent(snow)
-        self.assertGreater(_count_opaque_pixels(light_snow_img), 20)
-        self.assertTrue(_has_color_near(light_snow_img, QColor(theme()['snow']), tolerance=30))
+        self.assertGreater(_count_opaque_pixels(light_snow_img), 120)
+        self.assertTrue(_has_color_near(light_snow_img, QColor(theme()['snow']), tolerance=40))
+        self.assertTrue(_has_color_near(light_snow_img, QColor(theme()['ice']), tolerance=45))
 
         # Single-frame paint performance check (average well below budget).
         target_img = QImage(host.size(), QImage.Format_ARGB32_Premultiplied)
@@ -420,7 +454,8 @@ class FestiveFxTests(unittest.TestCase):
         start_btn_rect = QRect(760, 74, 140, 36)
         self.assertTrue(celebration.trigger(anchor_rect=start_btn_rect))
         self.assertTrue(celebration.isVisible())
-        self.assertIn(len(celebration.particles), range(30, 41))
+        self.assertEqual(len(celebration.particles), 42)
+        self.assertEqual({dot.shape for dot in celebration.particles}, {'dot', 'snowflake', 'star'})
         self.assertFalse(celebration.bubble_rect().toAlignedRect().intersects(start_btn_rect))
         self.assertTrue(celebration._frame_timer.isActive())
 
@@ -435,7 +470,7 @@ class FestiveFxTests(unittest.TestCase):
             self.assertEqual(celebration.subtitle_text(), tr('每一页译稿，都是寄给另一种语言读者的礼物。'))
         set_ui_language('zh-CN')
 
-        # Frozen snapshot renders deterministically with zero active timers in both light & dark.
+        # Frozen snapshot renders deterministically with zero active timers, Santa hat & holly in light & dark.
         set_festive_freeze(True, seed=20261225)
         for mode in ('light', 'dark'):
             with self.subTest(celebration_mode=mode):
@@ -445,6 +480,11 @@ class FestiveFxTests(unittest.TestCase):
                 snap = _render_transparent(celebration)
                 self.assertGreater(_count_opaque_pixels(snap), 100)
                 self.assertTrue(_has_color_near(snap, QColor(theme()['accentLine']), tolerance=36))
+                bubble = celebration.bubble_rect()
+                hat_zone = QRect(int(bubble.left() - 12), int(bubble.top() - 20), 38, 36)
+                holly_zone = QRect(int(bubble.right() - 26), int(bubble.bottom() - 22), 36, 34)
+                self.assertTrue(_has_color_near(snap, QColor(theme()['accent']), tolerance=42, rect=hat_zone))
+                self.assertTrue(_has_color_near(snap, QColor(theme()['pine']), tolerance=45, rect=holly_zone))
         set_festive_freeze(False)
         apply_theme(self.app, 'light', skin='christmas')
 
@@ -585,7 +625,9 @@ class FestiveFxTests(unittest.TestCase):
                 self.assertIsNotNone(fold_ov)
                 self.assertTrue(fold_ov.testAttribute(Qt.WA_TransparentForMouseEvents))
                 self.assertEqual(fold_ov.focusPolicy(), Qt.NoFocus)
-                self.assertGreater(_count_opaque_pixels(_render_transparent(fold_ov), QRect(0, 0, 18, 18)), 10)
+                hat_img = _render_transparent(fold_ov)
+                self.assertGreater(_count_opaque_pixels(hat_img, QRect(0, 0, 22, 22)), 60)
+                self.assertTrue(_has_color_near(hat_img, QColor(theme()['accent']), tolerance=42, rect=QRect(0, 0, 22, 22)))
 
                 self.assertTrue(bar.is_stripe_mode())
                 self.assertTrue(bar._timer.isActive())
@@ -626,6 +668,36 @@ class FestiveFxTests(unittest.TestCase):
         self.assertEqual(pulse_color(), QColor(theme()['ink']))
         self.assertIsNone(getattr(dot, '_motion_candle_overlay', None))
         set_pulse(dot, False)
+
+    def test_seasonal_notice_card_renders_santa_hat_and_holly_without_blocking_clicks(self):
+        host = QWidget()
+        host.resize(520, 320)
+        card = SeasonalNoticeCard(host)
+        self.addCleanup(destroy_widget, host)
+        host.show()
+
+        for mode in ('light', 'dark'):
+            with self.subTest(mode=mode):
+                apply_theme(self.app, mode, skin='christmas')
+                card.show_activation(timeout_ms=60_000)
+                QApplication.processEvents()
+                ov = card._decor_overlay
+                self.assertTrue(ov.testAttribute(Qt.WA_TransparentForMouseEvents))
+                self.assertEqual(ov.focusPolicy(), Qt.NoFocus)
+                img = _render_transparent(ov)
+                self.assertTrue(_has_color_near(img, QColor(theme()['accent']), tolerance=42, rect=QRect(0, 0, 32, 28)))
+                self.assertTrue(
+                    _has_color_near(
+                        img,
+                        QColor(theme()['pine']),
+                        tolerance=45,
+                        rect=QRect(max(0, card.width() - 28), 0, 28, 28),
+                    )
+                )
+        accepted = []
+        card.accepted.connect(lambda: accepted.append(True))
+        card.ok_button.click()
+        self.assertEqual(accepted, [True])
 
 
 if __name__ == '__main__':
