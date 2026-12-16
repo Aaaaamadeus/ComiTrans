@@ -392,13 +392,32 @@ class ChristmasIntegrationTests(unittest.TestCase):
                 self.assertTrue(window._topbar_festive_badge.testAttribute(Qt.WA_TransparentForMouseEvents))
                 self.assertEqual(window._topbar_festive_badge.focusPolicy(), Qt.NoFocus)
 
-                # GarlandStrip floats as a child overlay on central (not in root QVBoxLayout),
-                # positioned along topBar bottom edge so it steals 0px of vertical workspace.
+                # GarlandStrip sits in root QVBoxLayout directly between topBar and tabs
+                # so it never overlaps toolbar controls or tab bars at wide or narrow widths.
                 root_layout = window.centralWidget().layout()
-                self.assertEqual(root_layout.indexOf(window._garland_strip), -1)
+                top_idx = root_layout.indexOf(window._top_bar)
+                garland_idx = root_layout.indexOf(window._garland_strip)
+                tabs_idx = root_layout.indexOf(window.tabs)
+                self.assertEqual(garland_idx, top_idx + 1)
+                self.assertEqual(tabs_idx, garland_idx + 1)
                 self.assertTrue(window._garland_strip.isVisible())
-                self.assertEqual(window._garland_strip.y(), window._top_bar.geometry().bottom())
-                self.assertEqual(window._garland_strip.width(), window.centralWidget().width())
+                self.assertTrue(window._garland_strip.testAttribute(Qt.WA_TransparentForMouseEvents))
+                self.assertEqual(window._garland_strip.focusPolicy(), Qt.NoFocus)
+                for width, height, expected_h in ((1440, 900, 22), (1024, 768, 22), (820, 640, 14)):
+                    window.resize(width, height)
+                    QApplication.processEvents()
+                    self.assertEqual(window._garland_strip.width(), window.centralWidget().width())
+                    self.assertEqual(window._garland_strip.height(), expected_h)
+                    self.assertGreater(
+                        window._garland_strip.geometry().top(),
+                        window._top_bar.geometry().bottom(),
+                    )
+                    self.assertLess(
+                        window._garland_strip.geometry().bottom(),
+                        window.tabs.geometry().top(),
+                    )
+                window.resize(1280, 820)
+                QApplication.processEvents()
 
                 # Drop zone overlay & sidebar list overlays are mouse-transparent and non-focusable.
                 for overlay in (
@@ -439,14 +458,27 @@ class ChristmasIntegrationTests(unittest.TestCase):
                 window.tabs.setCurrentWidget(window.editor_page)
                 self.assertTrue(window.editor_page.load_page(page_path))
                 QApplication.processEvents()
+                self.assertTrue(window._garland_strip.isVisible())
+                self.assertLess(window._garland_strip.geometry().bottom(), window.tabs.geometry().top())
                 self.assertIsNotNone(window.editor_page._page_list_festive.selected_hat_rect())
                 self.assertIsNotNone(window.editor_page._page_list_festive.vignette_rect())
 
-                # Turning skin off cleanly hides topbar badge & garland.
+                # Diagnosis page suppresses garland (plan §4.3) with zero active timers.
+                window.tabs.setCurrentWidget(window.error_log_page)
+                QApplication.processEvents()
+                self.assertFalse(window._garland_strip.isVisible())
+                self.assertEqual(window._garland_strip.active_timer_count(), 0)
+                window.tabs.setCurrentWidget(window.translate_tab)
+                QApplication.processEvents()
+                self.assertTrue(window._garland_strip.isVisible())
+                self.assertLess(window._garland_strip.geometry().bottom(), window.tabs.geometry().top())
+
+                # Turning skin off cleanly hides topbar badge & garland with zero timers.
                 apply_theme(self.app, mode, skin='')
                 QApplication.processEvents()
                 self.assertFalse(window._topbar_festive_badge.isVisible())
                 self.assertFalse(window._garland_strip.isVisible())
+                self.assertEqual(window._garland_strip.active_timer_count(), 0)
 
     def test_no_hardcoded_christmas_hex_colors_outside_theme_module(self):
         ui_dir = Path(__file__).resolve().parents[1] / 'comic_translate_desktop' / 'ui'

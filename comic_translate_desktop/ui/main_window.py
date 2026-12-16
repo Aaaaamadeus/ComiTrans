@@ -386,12 +386,9 @@ class MainWindow(QMainWindow):
         self._more_btn.setMenu(more_menu)
         header.addWidget(self._more_btn)
         root.addWidget(top_bar)
-        top_bar.installEventFilter(self)
-        central.installEventFilter(self)
-        # Position GarlandStrip as a mouse-transparent floating overlay along top_bar's bottom edge
-        # so it drapes cleanly without clipping nav labels or stealing vertical space at 820x480.
         self._garland_strip = GarlandStrip(central)
         self._garland_strip.setVisible(is_christmas_decor())
+        root.addWidget(self._garland_strip)
         self.tabs = QStackedWidget()
         self.translate_tab = QWidget()
         auto_layout = QVBoxLayout(self.translate_tab)
@@ -1632,40 +1629,18 @@ class MainWindow(QMainWindow):
         self._active_window_icon_path = icon_path
         self.setWindowIcon(QIcon(str(icon_path)))
 
-    def _position_garland_strip(self) -> None:
+    def _sync_garland_visibility(self) -> None:
         if not isValid(self) or not hasattr(self, '_garland_strip') or not isValid(self._garland_strip):
             return
-        central = self.centralWidget()
-        if central is None or not isValid(central) or not hasattr(self, '_top_bar') or not isValid(self._top_bar):
-            return
-        top_rect = self._top_bar.geometry()
-        w = max(0, central.width())
-        y = max(0, top_rect.bottom())
-        height_fn = getattr(self._garland_strip, 'height_for_width', None)
-        if callable(height_fn):
-            h = int(height_fn(w))
-        else:
-            h = (
-                self._garland_strip.height()
-                or self._garland_strip.sizeHint().height()
-                or getattr(GarlandStrip, 'HEIGHT', 12)
-            )
-        self._garland_strip.setGeometry(0, y, w, max(1, h))
-        # Sync again if GarlandStrip's resizeEvent adjusted its own responsive height.
-        post_h = self._garland_strip.height()
-        if post_h > 0 and post_h != h:
-            self._garland_strip.setGeometry(0, y, w, post_h)
-        self._garland_strip.raise_()
-        for overlay_name in ('_snowfall', '_celebration', '_star_prompt', '_seasonal_notice'):
-            overlay = getattr(self, overlay_name, None)
-            if overlay is not None and isValid(overlay):
-                overlay.raise_()
-
-    def eventFilter(self, watched, event) -> bool:
-        if isValid(self) and watched in (getattr(self, '_top_bar', None), self.centralWidget()):
-            if event.type() in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.LayoutRequest):
-                self._position_garland_strip()
-        return super().eventFilter(watched, event)
+        on_diagnosis = (
+            hasattr(self, 'tabs')
+            and hasattr(self, 'error_log_page')
+            and self.tabs.currentWidget() is self.error_log_page
+        )
+        show_garland = is_christmas_decor() and not on_diagnosis
+        self._garland_strip.setVisible(show_garland)
+        if show_garland:
+            self._garland_strip.update()
 
     def _sync_festive_shell(self) -> None:
         if not isValid(self):
@@ -1674,9 +1649,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_topbar_festive_badge') and isValid(self._topbar_festive_badge):
             self._topbar_festive_badge.setVisible(festive)
             self._topbar_festive_badge.update()
-        if hasattr(self, '_garland_strip') and isValid(self._garland_strip):
-            self._garland_strip.setVisible(festive)
-            self._position_garland_strip()
+        self._sync_garland_visibility()
         if hasattr(self, '_top_bar') and isValid(self._top_bar):
             self._top_bar.update()
         for decor_name in ('_drop_zone_decor', '_file_list_festive'):
@@ -1777,6 +1750,7 @@ class MainWindow(QMainWindow):
         self._nav_editor.setChecked(page is self.editor_page)
         self._settings_btn.setChecked(page is self.api_config_page)
         self._logs_btn.setChecked(page is self.error_log_page)
+        self._sync_garland_visibility()
         if page is self.error_log_page:
             self.error_log_page.refresh()
         if page is self.editor_page:
@@ -2099,13 +2073,11 @@ class MainWindow(QMainWindow):
         self._file_selection_label.setVisible(not compact)
         self._drop_hint.setVisible(not compact)
         self._drop_title.setVisible(self.height() >= 580)
-        self._position_garland_strip()
 
     def showEvent(self, event):
         super().showEvent(event)
         apply_window_chrome(self)
         self._apply_compact_layout()
-        self._position_garland_strip()
         QTimer.singleShot(0, self, self._apply_deferred_compact_layout)
         if getattr(self, '_pending_seasonal_notice', None):
             QTimer.singleShot(0, self, self._flush_pending_seasonal_notice)
@@ -2116,12 +2088,10 @@ class MainWindow(QMainWindow):
     def _apply_deferred_compact_layout(self) -> None:
         if isValid(self) and isValid(self._pref_container):
             self._apply_compact_layout()
-            self._position_garland_strip()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_compact_layout()
-        self._position_garland_strip()
         if hasattr(self, '_star_prompt'):
             self._star_prompt.reposition()
         if hasattr(self, '_seasonal_notice'):
