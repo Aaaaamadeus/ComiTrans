@@ -2,7 +2,7 @@
 from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
-from weakref import ref as weakref
+from weakref import WeakMethod, ref as weakref
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontInfo, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect
@@ -11,6 +11,7 @@ from ..config import AI_ROOT, ICON_PATH
 from ..i18n import ui_language
 
 SPACING = (4, 8, 12, 16, 24, 32)
+MONO_FAMILIES = ['JetBrains Mono', 'Cascadia Mono', 'Sarasa Mono SC', 'Consolas']
 UI_FAMILIES = ['Source Han Sans SC', '思源黑体 CN', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei']
 JP_FAMILIES = ['Source Han Sans JP', 'Noto Sans CJK JP', 'Yu Gothic', 'Meiryo']
 # Shipped with the app; registered only when the OS has no usable CJK UI face.
@@ -22,14 +23,16 @@ PALETTES = {
     'light': dict(
         paper='#FFFFFF', workspace='#F8F8F8', muted='#EFEFEF', elevated='#FFFFFF',
         ink='#171717', black='#000000', secondary='#595959', disabled='#777777',
+        placeholder='#767676', logInfo='#595959', logWarn='#B45309', logError='#C81E1E',
         rule='#DEDEDE', ruleStrong='#868686', canvas='#F3F3F3', pageEdge='#DEDEDE',
-        guide='#2C6E96', guideHalo='#FFFFFF', tone='#111111', toneAlpha=1.0, toneBlend='multiply',
+        guide='#2C6E96', guideHalo='#FFFFFF', tone='#111111', toneAlpha=0.12, toneBlend='multiply',
         scrollHandle='#B8B8B8', focusRing='#171717', iconDir='icons'),
     'dark': dict(
         paper='#17181B', workspace='#111214', muted='#24262B', elevated='#1E2024',
         ink='#EDEDEF', black='#FFFFFF', secondary='#A3A5AC', disabled='#6C6F76',
+        placeholder='#8A8D96', logInfo='#9A9DA6', logWarn='#F59E0B', logError='#F87171',
         rule='#34373D', ruleStrong='#7C818B', canvas='#0B0C0E', pageEdge='#3A3E45',
-        guide='#2C6E96', guideHalo='#0B0C0E', tone='#FFFFFF', toneAlpha=0.22, toneBlend='source',
+        guide='#2C6E96', guideHalo='#0B0C0E', tone='#FFFFFF', toneAlpha=0.10, toneBlend='source',
         scrollHandle='#4A4E57', focusRing='#EDEDEF', iconDir='icons/dark'),
 }
 # Base extra tokens match monochrome defaults so base stylesheets have zero visual regression.
@@ -50,8 +53,8 @@ SKINS = {
         'light': dict(
             paper='#FFFDF9', workspace='#F6F1E8', muted='#EFE7DA', elevated='#FFFFFF',
             ink='#2A1F1A', black='#2A1F1A', secondary='#6A5B50', disabled='#8C7F75',
-            rule='#E8DFD1', ruleStrong='#9A8A7C', canvas='#EDEDED',
-            guide='#2C6E96', scrollHandle='#C4B8AA', focusRing='#2A1F1A',
+            rule='#E8DFD1', ruleStrong='#9A8A7C', canvas='#EDEDED', pageEdge='#E8DFD1',
+            guide='#2C6E96', guideHalo='#FFFFFF', scrollHandle='#C4B8AA', focusRing='#2A1F1A',
             accent='#C21F32', accentInk='#FFFFFF', accentHover='#9B1626', accentLine='#C21F32',
             pine='#1E6B47', candle='#9A6B12', ice='#5B9BC0', snow='#C9D6E2', decor='christmas',
             topBarBg='#FFFDF9',
@@ -61,8 +64,8 @@ SKINS = {
         'dark': dict(
             paper='#132036', workspace='#0B1528', muted='#1C2C47', elevated='#18284A',
             ink='#F5EFE3', black='#F5EFE3', secondary='#B3BCCB', disabled='#717D91',
-            rule='#25365A', ruleStrong='#7D8AA0', canvas='#0E0F12',
-            guide='#2C6E96', scrollHandle='#3A4F73', focusRing='#F5EFE3',
+            rule='#25365A', ruleStrong='#7D8AA0', canvas='#0E0F12', pageEdge='#25365A',
+            guide='#2C6E96', guideHalo='#0E0F12', scrollHandle='#3A4F73', focusRing='#F5EFE3',
             accent='#D62F3D', accentInk='#FFFFFF', accentHover='#B82533', accentLine='#F0525C',
             pine='#4DB37A', candle='#F4C35A', ice='#7EC8E3', snow='#FFFFFF', decor='christmas',
             topBarBg='qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #15243D, stop:1 #0E192E)',
@@ -111,6 +114,37 @@ def set_skin(skin, app=None) -> str:
         return _skin
     _skin = normalized
     return _skin
+
+
+def connect_theme_changed(owner, callback):
+    """Connect a theme-change callback without keeping a destroyed QObject alive."""
+    owner_ref = weakref(owner)
+    slot_ref = (
+        WeakMethod(callback)
+        if getattr(callback, '__self__', None) is owner
+        else None
+    )
+
+    def _disconnect(*_args):
+        try:
+            theme_changed.changed.disconnect(_dispatch)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _dispatch(mode):
+        target = owner_ref()
+        if target is None or not isValid(target):
+            _disconnect()
+            return
+        fn = slot_ref() if slot_ref is not None else callback
+        if fn is None:
+            _disconnect()
+            return
+        fn(mode)
+
+    theme_changed.changed.connect(_dispatch)
+    owner.destroyed.connect(_disconnect)
+    return _disconnect
 
 
 def theme_name():
@@ -177,7 +211,7 @@ def ui_font(size=14, weight=QFont.Normal, *, mono=False, japanese=False):
         _register_ui_fallback()
         available = set(QFontDatabase.families())
         preferred_ui = _ui_families(available)
-    preferred = ((['JetBrains Mono', 'Consolas'] if mono else [])
+    preferred = ((MONO_FAMILIES if mono else [])
                  + (JP_FAMILIES if japanese or ui_language() == 'ja' else [])
                  + (preferred_ui or UI_FAMILIES))
     families = [name for name in preferred if name in available and
@@ -199,13 +233,9 @@ def _bundled_font_families(relative_path, *, ui_asset=False):
     return tuple(QFontDatabase.applicationFontFamilies(font_id)) if font_id >= 0 else ()
 
 
-def log_font(size=18):
-    """Legible handwritten log messages, with ordinary CJK fallback if unavailable."""
-    font = ui_font(size)
-    families = list(_bundled_font_families('AaJinRiHuaQing-ChunLanMaoKun.ttf', ui_asset=True))
-    if families:
-        font.setFamilies(families + font.families())
-    return font
+def log_font(size=13):
+    """Explicit monospace + clean CJK sans stack for logs; never falls back to brand or handwriting faces."""
+    return ui_font(size, mono=True)
 
 
 def brand_font(size=48):
@@ -266,6 +296,7 @@ def apply_palette(app, palette=None):
         QPalette.ToolTipBase: 'elevated', QPalette.ToolTipText: 'ink', QPalette.Link: 'ink',
         QPalette.LinkVisited: 'secondary', QPalette.Light: 'paper', QPalette.Midlight: 'muted',
         QPalette.Mid: 'rule', QPalette.Dark: 'secondary', QPalette.Shadow: 'black',
+        QPalette.PlaceholderText: 'placeholder',
     }
     for role, token in roles.items():
         qt_palette.setColor(role, QColor(palette[token]))
@@ -287,8 +318,10 @@ def apply_theme(app, mode='light', skin=_UNSET):
     changed = mode_changed or skin_changed
     _theme_mode = resolved
     _skin = next_skin
-    apply_palette(app)
-    app.setStyleSheet(build_stylesheet())
+    sheet = build_stylesheet()
+    if changed or app.styleSheet() != sheet:
+        apply_palette(app)
+        app.setStyleSheet(sheet)
     from .motion import install_material_motion
     install_material_motion(app)
     if not _theme_watched:
@@ -475,9 +508,14 @@ QPushButton, QToolButton { min-height: 26px; padding: 6px 14px; border: 1px soli
 QPushButton:hover, QToolButton:hover { background: @muted; }
 QPushButton:pressed, QToolButton:pressed { background: @rule; }
 QPushButton:focus, QToolButton:focus { border: 1px solid @ruleStrong; }
-QPushButton[role="primary"] { background: @primaryBg; color: @accentInk; border: 1px solid @accent; border-radius: 14px; padding: 8px 20px; font-weight: 700; }
-QPushButton[role="primary"]:focus { border: 1px solid @secondary; }
-QPushButton[role="primary"]:hover { background: @accentHover; }
+QPushButton[role="primary"] { background: @primaryBg; color: @accentInk; border: 1px solid @accent; border-radius: 8px; padding: 6px 16px; min-height: 28px; font-weight: 700; }
+QPushButton[role="primary"]:focus { border: 1.5px solid @focusRing; }
+QPushButton[role="primary"]:hover { background: @accentHover; border-color: @accentHover; }
+QPushButton[role="secondary"], QToolButton[role="secondary"] { border: 1px solid @ruleStrong; background: @paper; color: @ink; border-radius: 8px; padding: 5px 12px; font-weight: 600; }
+QPushButton[role="secondary"]:hover:!checked, QToolButton[role="secondary"]:hover:!checked { background: @muted; border-color: @ink; }
+QPushButton[role="secondary"]:checked, QToolButton[role="secondary"]:checked { background: @muted; color: @ink; border: 1.5px solid @ink; }
+QPushButton[role="secondary"]:focus, QToolButton[role="secondary"]:focus { border: 1.5px solid @focusRing; }
+QPushButton[role="secondary"]:disabled, QToolButton[role="secondary"]:disabled { background: transparent; color: @disabled; border-color: @rule; }
 QPushButton[role="quiet"], QToolButton[role="quiet"] { border-color: transparent; background: transparent; color: @secondary; }
 QPushButton[role="nav"] { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; font-size: 15px; color: @secondary; }
 QPushButton[role="nav"]:checked { border-bottom: 2px solid @accentLine; color: @ink; background: transparent; }
@@ -504,14 +542,15 @@ QPushButton[role="retry"]:hover { background: @muted; }
 QPushButton[role="danger"] { border: 1px solid @rule; background: @paper; color: @ink; padding: 5px 12px; border-radius: 8px; }
 QPushButton[role="danger"]:hover { background: @muted; border-color: @ink; }
 QPushButton[role="danger"]:focus { border: 1.5px solid @focusRing; }
-QPushButton[role="quiet"]:hover, QToolButton[role="quiet"]:hover { background: @muted; }
+QPushButton[role="quiet"]:hover, QToolButton[role="quiet"]:hover { background: @muted; color: @ink; }
+QPushButton[role="quiet"]:checked, QToolButton[role="quiet"]:checked { background: @muted; color: @ink; font-weight: 600; }
 QPushButton[role="quiet"]:focus, QToolButton[role="quiet"]:focus { border-color: @ruleStrong; }
 QPushButton[role="nav"]:focus { border-bottom-color: @accentLine; }
 QPushButton[compact="true"], QToolButton[compact="true"] { min-height: 22px; padding: 3px 9px; }
 QToolButton[menuButton="true"] { padding-right: 22px; }
 QToolButton[menuButton="true"]::menu-indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 6px; width: 12px; height: 12px; image: url("@icons/chevron-down.svg"); }
 QPushButton:disabled, QToolButton:disabled { background: transparent; color: @disabled; border-color: transparent; }
-QPushButton[role="primary"]:disabled { background: @muted; color: @disabled; border-color: transparent; }
+QPushButton[role="primary"]:disabled { background: @muted; color: @disabled; border-color: @rule; }
 QGroupBox { margin-top: 24px; padding: 16px 0 0 0; border: none; background: transparent; font-weight: 700; }
 QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; padding: 0 12px 0 0; background: transparent; }
 QGroupBox[card="true"] { background: @paper; border: 1px solid @rule; border-radius: 12px; margin-top: 0px; padding: 44px 20px 18px 20px; font-size: 14px; font-weight: 700; }
@@ -539,7 +578,7 @@ QListWidget#catalogList::item { border-radius: 6px; padding: 8px 10px; border: n
 QListWidget#catalogList::item:selected { background: @muted; color: @ink; border-left: 3px solid @accentLine; }
 QListWidget#catalogList::item:hover:!selected { background: @workspace; }
 QFrame#editorToolbar { border-bottom: 1px solid @rule; }
-QFrame#favoriteFontsBar, QFrame#canvasToolBar { background: @workspace; border: 1px solid @rule; border-radius: 10px; }
+QFrame#favoriteFontsBar, QFrame#canvasToolBar, QFrame#formatPainterPanel { background: @workspace; border: 1px solid @rule; border-radius: 10px; }
 QFrame#toolbarDivider { background: @rule; border: none; }
 QFrame#editorSidebar, QFrame#editorInspector { background: @workspace; border: 1px solid @rule; border-radius: 12px; }
 QFrame#editorSidebar QFrame#editorPanel, QFrame#editorInspector QFrame#editorPanel { background: @workspace; }
@@ -551,7 +590,23 @@ QFrame#pageActions { background: @paper; border: none; border-top: 1px solid @ru
 QFrame#sidebarFooter { background: transparent; border: none; border-top: 1px solid @rule; }
 QFrame#inspectorActions { background: transparent; border: none; border-top: 1px solid @rule; }
 QLabel#editorStatus { background: @workspace; border: 1px solid @rule; border-radius: 8px; padding: 5px 12px; color: @secondary; font-size: 12px; }
-QFrame#queuePanel { background: @workspace; border: none; }
+QFrame#queuePanel { background: @workspace; border: none; border-right: 1px solid @rule; }
+QFrame#previewHeader { background: transparent; border: none; border-bottom: 1px solid @rule; }
+QFrame#previewHeader QPushButton[role="nav"] { padding: 7px 12px; font-size: 13px; }
+QFrame#settingsInspector { background: @workspace; border: none; border-left: 1px solid @rule; }
+QFrame#inspectorFooter { background: @workspace; border: none; border-top: 1px solid @rule; }
+QFrame#bottomActionBar { background: @paper; border: none; border-top: 1px solid @rule; }
+QPushButton#bottomStatusBtn { background: transparent; border: none; border-radius: 6px; padding: 4px 8px; color: @ink; text-align: left; }
+QPushButton#bottomStatusBtn:hover { background: @muted; }
+QProgressBar#bottomProgressBar { background: @muted; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }
+QProgressBar#bottomProgressBar::chunk { background: @accent; border-radius: 2px; }
+QPushButton#sectionHeader { border: none; border-radius: 6px; padding: 6px 4px; text-align: left; font-size: 13px; font-weight: 700; color: @ink; background: transparent; }
+QPushButton#sectionHeader:hover { background: @muted; }
+QFrame#sectionDivider { background: @rule; border: none; max-height: 1px; min-height: 1px; }
+QLabel#deviceSummary { color: @secondary; font-size: 12px; }
+QLabel#deviceWarning { color: @logWarn; font-size: 12px; }
+QLabel#fontPreviewBox { background: #FFFFFF; border: 1px solid @rule; border-radius: 8px; padding: 1px; }
+QToolButton#moreBtn::menu-indicator { image: none; width: 0px; }
 QFrame#controlCard { background: @paper; border: none; }
 QScrollArea#prefContainer { background: @paper; border: none; border-top: 1px solid @rule; }
 QWidget#prefContent { background: @paper; }

@@ -19,7 +19,7 @@ class TextColorPicker(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
         self.choose_button = QPushButton()
-        self.choose_button.setMinimumWidth(128)
+        self.choose_button.setMinimumWidth(96)
         self.choose_button.setAccessibleName(tr('选择文字颜色'))
         self.choose_button.setToolTip(tr('点击选择颜色，支持 RGB 与十六进制色值。'))
         self.choose_button.setProperty('compact', True)

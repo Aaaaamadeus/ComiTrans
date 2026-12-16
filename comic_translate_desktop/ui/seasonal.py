@@ -18,10 +18,10 @@ from .motion import fade_in
 from .theme import (
     active_skin,
     apply_card_shadow,
+    connect_theme_changed,
     set_skin,
     skin_icon_path,
     theme,
-    theme_changed,
     theme_name,
 )
 
@@ -543,7 +543,7 @@ class SeasonalNoticeCard(QFrame):
         self._decor_overlay.raise_()
 
         apply_card_shadow(self, blur=20, y_offset=4)
-        theme_changed.changed.connect(self._on_theme_changed)
+        connect_theme_changed(self, self._on_theme_changed)
 
         self._auto_timer = QTimer(self)
         self._auto_timer.setSingleShot(True)

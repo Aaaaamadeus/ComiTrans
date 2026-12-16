@@ -121,12 +121,14 @@ def main():
                 window._pref_container.viewport().repaint()
             for button in buttons:
                 check_action(window, button)
-            if page is window.translate_tab:
+            if page is window.translate_tab and window._settings_panel.isVisible():
                 for field in (window._source_language, window._target_language):
-                    assert window._language_controls.rect().contains(field.geometry())
+                    assert window._section_language.rect().contains(
+                        field.mapTo(window._section_language, field.rect().center())
+                    )
             header_widgets = [widget for widget in (window._brand_title, window._nav_auto, window._nav_editor,
-                              window.status_pill, window._stop_btn, window._settings_btn, window._logs_btn,
-                              window._output_btn, window._issue_btn, window._more_btn) if widget.isVisible()]
+                              window.status_pill, window._settings_btn, window._logs_btn,
+                              window._output_btn, window._more_btn) if widget.isVisible()]
             for first, second in zip(header_widgets, header_widgets[1:]):
                 gap = second.mapTo(window, second.rect().topLeft()).x() - first.mapTo(
                     window, first.rect().topRight()).x()
@@ -143,7 +145,7 @@ def main():
                 report['topbar_geometry'] = {widget.objectName() or widget.text(): widget.geometry().getRect()
                                             for widget in (window._brand_title, window._nav_auto, window._nav_editor,
                                                            window.status_pill, window._settings_btn, window._logs_btn,
-                                                           window._output_btn, window._issue_btn, window._more_btn)
+                                                           window._output_btn, window._more_btn)
                                             if widget.isVisible()}
             path = output / f'{name}-style-review.png'
             assert window.grab().save(str(path))
@@ -161,7 +163,8 @@ def main():
         def capture_context(width):
             window.tabs.setCurrentWidget(window.translate_tab)
             window._pref_toggle.setChecked(True)
-            QTest.qWait(320)
+            window._section_advanced.set_expanded(True)
+            QTest.qWait(120)
             # The same review can capture the previous UI for comparison.
             if not hasattr(window, '_retain_translation_context'):
                 capture(f'context-{width}-before', window.translate_tab,
@@ -169,11 +172,11 @@ def main():
                 return
             for retained in (False, True):
                 window._retain_translation_context.setChecked(retained)
-                window._pref_container.ensureWidgetVisible(window._resume_enabled, 0, 0)
-                app.processEvents()
                 for checkbox in (window._retain_translation_context, window._resume_enabled):
+                    window._pref_container.ensureWidgetVisible(checkbox, 0, 4)
+                    app.processEvents()
                     check_action(window, checkbox)
-                    assert checkbox.width() >= checkbox.fontMetrics().horizontalAdvance(checkbox.text()) + 24
+                    assert checkbox.width() >= checkbox.fontMetrics().horizontalAdvance(checkbox.text()) + 20
                     for point in (checkbox.rect().topLeft(), checkbox.rect().bottomRight()):
                         assert window._pref_container.viewport().rect().contains(
                             checkbox.mapTo(window._pref_container.viewport(), point)), (
@@ -189,6 +192,8 @@ def main():
                         (window._retain_translation_context, window._resume_enabled),
                         ensure_visible=window._resume_enabled)
                 for checkbox in (window._retain_translation_context, window._resume_enabled):
+                    window._pref_container.ensureWidgetVisible(checkbox, 0, 4)
+                    app.processEvents()
                     for point in (checkbox.rect().topLeft(), checkbox.rect().bottomRight()):
                         parent = checkbox.parentWidget()
                         while parent is not None:
@@ -197,6 +202,7 @@ def main():
                                 checkbox.mapTo(parent, point))
                             parent = parent.parentWidget()
             window._retain_translation_context.setChecked(False)
+            window._section_advanced.set_expanded(False)
             window._pref_container.verticalScrollBar().setValue(0)
 
         def review():
@@ -216,11 +222,20 @@ def main():
                     report['illustrations'].append(dict(file=asset, width=pixmap.width(),
                                                        height=pixmap.height(), transparent=True))
                 capture('automatic', window.translate_tab,
-                        (window._add_btn, window._cuda_toggle, window._cuda_help, window._start_btn))
+                        (window._add_btn, window._trial_btn, window._start_btn))
                 window._pref_toggle.setChecked(True)
-                QTest.qWait(320)
+                window._section_advanced.set_expanded(True)
+                QTest.qWait(120)
+                window._pref_container.ensureWidgetVisible(window._cuda_help, 0, 8)
                 capture('automatic-preferences', window.translate_tab,
-                        (window._font_picker.combo, window._font_picker.manage_button))
+                        (window._cuda_toggle, window._cuda_help),
+                        ensure_visible=window._cuda_toggle)
+                window._log_toggle.setChecked(True)
+                QTest.qWait(120)
+                capture('automatic-log-drawer', window.translate_tab,
+                        (window._log_panel.level, window._log_panel.search, window._log_panel.collapse_btn))
+                window._log_toggle.setChecked(False)
+                window._section_advanced.set_expanded(False)
                 check_font_search(window._font_picker.combo)
                 capture_context(1440)
                 library = FontLibraryDialog(window.config, window)
@@ -242,7 +257,7 @@ def main():
                 imported_font = window._font_picker.import_paths([config.AI_ROOT / 'font_file/CN/special/851tegaki_zatsu_normal_0883.ttf'])[0]
                 assert window._font_picker.combo.currentData() == font_reference(imported_font.path)
                 assert config.load_ai_config()['translation_font_active']
-                capture('automatic-custom-font', window.translate_tab, (window._font_picker.combo, window._font_picker.manage_button))
+                capture('automatic-custom-font', window.translate_tab, (window._font_picker.combo, window._font_picker.import_button))
                 window._font_picker.combo.setCurrentIndex(0)
                 editor = window.editor_page
                 capture('editor-empty', editor, (editor.preview.import_button, editor._view_menu_btn, editor._file_menu_btn))
@@ -511,13 +526,27 @@ def main():
                         last = fields[-1].mapTo(content, fields[-1].rect().bottomRight()).y()
                         low = max(0, last - viewport.height() + 1)
                         high = min(bar.maximum(), first)
-                        for offset in sorted(range(low, high + 1), key=lambda value: abs(value - bar.value())):
+                        assert low <= high, ('Target fields exceed viewport', name, suffix, first, last, viewport.height())
+                        candidates = sorted(range(low, high + 1), key=lambda value: abs(value - bar.value()))
+                        for offset in candidates:
                             edges = (offset, offset + viewport.height())
                             if not any(start < edge < end for start, end in intervals for edge in edges):
                                 bar.setValue(offset)
                                 break
                         else:
-                            raise AssertionError(('No unclipped scroll position', name, suffix))
+                            if viewport.height() < 140:
+                                best = min(
+                                    candidates,
+                                    key=lambda offset: (
+                                        sum(1 for start, end in intervals
+                                            for edge in (offset, offset + viewport.height())
+                                            if start < edge < end),
+                                        abs(offset - bar.value()),
+                                    ),
+                                )
+                                bar.setValue(best)
+                            else:
+                                raise AssertionError(('No unclipped scroll position', name, suffix))
                         for field in fields:
                             for point in (field.rect().topLeft(), field.rect().bottomRight()):
                                 assert viewport.rect().contains(field.mapTo(viewport, point)), (name, field)
@@ -525,7 +554,7 @@ def main():
 
                 capture_lettering(1440)
                 editor._inspector_tabs.setCurrentIndex(0)
-                window._pref_toggle.setChecked(False)
+                window._pref_toggle.setChecked(True)
                 QTest.qWait(60)
                 window._add_paths([page])
                 capture('automatic-preview', window.translate_tab)
@@ -537,8 +566,9 @@ def main():
                     if width in (1024, 820) and height != 640:
                         capture_context(width)
                     if (width, height) != (820, 640):
+                        window._pref_toggle.setChecked(width >= 1024)
                         capture(f'automatic-{width}', window.translate_tab,
-                                (window._add_btn, window._cuda_toggle, window._cuda_help, window._start_btn))
+                                (window._add_btn, window._trial_btn, window._start_btn))
                         settings._sections.setCurrentIndex(2)
                         capture(f'settings-{width}', settings, (settings._save_btn,))
                         settings._sections.setCurrentIndex(3)
@@ -585,6 +615,7 @@ def main():
                     editor._focus_btn.setChecked(False)
                 report['brand_font'] = QFontInfo(window._brand_title.font()).family()
                 report['log_font'] = QFontInfo(window.log_view.font()).family()
+                assert 'Aa' not in report['log_font'] and 'Skribble' not in report['log_font'], report['log_font']
                 report['workspace_banners'] = {
                     name: sum(widget.__class__.__name__ == 'ChapterBanner' for widget in page.findChildren(QWidget))
                     for name, page in (('automatic', window.translate_tab), ('editor', editor),

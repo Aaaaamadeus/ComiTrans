@@ -171,10 +171,17 @@ class ChristmasIntegrationTests(unittest.TestCase):
         set_festive_freeze(True, seed=20261225)
         window = self._make_window(ui_theme='dark', seasonal_skin='on', snowfall=True)
 
-        # 1. Auto page: log body is excluded from snowfall.
+        # 1. Auto page: redesigned inspector, bottom status bar, and log body are excluded from snowfall.
         window.tabs.setCurrentWidget(window.translate_tab)
+        window._pref_toggle.setChecked(True)
         window._log_toggle.setChecked(True)
         QApplication.processEvents()
+        self.assertTrue(window._settings_panel.isVisible())
+        insp_auto_center = window._settings_panel.mapTo(window._snowfall, window._settings_panel.rect().center())
+        self.assertTrue(window._snowfall.is_point_excluded(insp_auto_center))
+        self.assertTrue(window._bottom_bar.isVisible())
+        bottom_center = window._bottom_bar.mapTo(window._snowfall, window._bottom_bar.rect().center())
+        self.assertTrue(window._snowfall.is_point_excluded(bottom_center))
         self.assertTrue(window._log_panel.isVisible())
         log_center = window._log_panel.mapTo(window._snowfall, window._log_panel.rect().center())
         self.assertTrue(window._snowfall.is_point_excluded(log_center))
@@ -486,43 +493,51 @@ class ChristmasIntegrationTests(unittest.TestCase):
         window._add_paths([str(page)])
         window.resize(820, 480)
         QApplication.processEvents()
-        window._pref_toggle.click()
+        window._pref_toggle.setChecked(True)
         QTest.qWait(50)
 
         self.assertTrue(window._garland_strip.isVisible())
+        self.assertTrue(window._settings_panel.isVisible())
         self.assertTrue(window._pref_container.isVisible())
-        card = window.findChild(type(window._pref_container.parentWidget()), 'controlCard')
-        self.assertIsNotNone(card)
+        panel = window._settings_panel
         pref_rect_on = QRect(
-            window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
+            window._pref_container.mapTo(panel, window._pref_container.rect().topLeft()),
             window._pref_container.size(),
         )
         self.assertTrue(
-            card.rect().contains(pref_rect_on),
-            f'pref_container overflowed controlCard with garland: {pref_rect_on} vs {card.rect()}',
+            panel.rect().contains(pref_rect_on),
+            f'pref_container overflowed settingsInspector with garland: {pref_rect_on} vs {panel.rect()}',
+        )
+        bottom_rect = QRect(
+            window._bottom_bar.mapTo(window, window._bottom_bar.rect().topLeft()),
+            window._bottom_bar.size(),
+        )
+        self.assertTrue(
+            window.rect().contains(bottom_rect),
+            f'bottomActionBar overflowed window with garland: {bottom_rect} vs {window.rect()}',
         )
 
-        # Toggling skin off and back on while expanded re-syncs preference height cleanly.
+        # Toggling skin off and back on while inspector is visible keeps clean layout bounds.
         apply_theme(self.app, 'light', skin='')
         QApplication.processEvents()
         self.assertFalse(window._garland_strip.isVisible())
         pref_rect_off = QRect(
-            window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
+            window._pref_container.mapTo(panel, window._pref_container.rect().topLeft()),
             window._pref_container.size(),
         )
         self.assertGreater(pref_rect_off.height(), pref_rect_on.height())
-        self.assertTrue(card.rect().contains(pref_rect_off))
+        self.assertTrue(panel.rect().contains(pref_rect_off))
 
         apply_theme(self.app, 'light', skin=CHRISTMAS_SKIN)
         QApplication.processEvents()
         self.assertTrue(window._garland_strip.isVisible())
         pref_rect_back = QRect(
-            window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
+            window._pref_container.mapTo(panel, window._pref_container.rect().topLeft()),
             window._pref_container.size(),
         )
         self.assertTrue(
-            card.rect().contains(pref_rect_back),
-            f'pref_container overflowed after re-enabling garland: {pref_rect_back} vs {card.rect()}',
+            panel.rect().contains(pref_rect_back),
+            f'pref_container overflowed after re-enabling garland: {pref_rect_back} vs {panel.rect()}',
         )
 
     def test_no_hardcoded_christmas_hex_colors_outside_theme_module(self):

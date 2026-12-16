@@ -160,11 +160,11 @@ def draw_tone(painter, bounds, *, compact=False, mask='linear', profile: str | N
             painter.setCompositionMode(QPainter.CompositionMode_Multiply)
         else:
             painter.setOpacity(max(palette['toneAlpha'], 0.36) if resolved_profile == 'snow' else palette['toneAlpha'])
-    elif palette['toneBlend'] == 'multiply':
-        # QWidget 中用 Qt 的对应混合模式实现 SVG 的 mix-blend-mode: multiply。
-        painter.setCompositionMode(QPainter.CompositionMode_Multiply)
     else:
-        painter.setOpacity(palette['toneAlpha'])
+        if palette['toneBlend'] == 'multiply':
+            # QWidget 中用 Qt 的对应混合模式实现 SVG 的 mix-blend-mode: multiply。
+            painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+        painter.setOpacity(min(0.15, palette['toneAlpha']))
     painter.drawPixmap(bounds, pix, QRectF(0, 0, pix.width(), pix.height()))
     painter.restore()
 
@@ -181,8 +181,6 @@ def draw_corner_tones(painter, bounds, *, compact=False):
     painter.setRenderHint(QPainter.Antialiasing)
     if is_christmas:
         painter.setOpacity(0.75 if palette['toneBlend'] == 'multiply' else 1.0)
-    else:
-        painter.setOpacity(.3 if palette['toneBlend'] == 'multiply' else 1.0)
     corners = (
         (QRectF(bounds.left() + 8, bounds.top() + 8, width, height), 'left'),
         (QRectF(bounds.right() - width - 8, bounds.bottom() - height - 8, width, height), 'right'),

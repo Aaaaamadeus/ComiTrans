@@ -107,12 +107,12 @@ class WorkflowDialogActionTests(unittest.TestCase):
             dialog.pages.setValue(3)
             self.press(dialog, QDialogButtonBox.StandardButton.Ok)
         with patch.object(self.window, '_start_translation') as start:
-            self.use_modal(self.window._trial_btn.click, TrialDialog, confirm)
+            self.use_modal(self.window._task_trial_action.trigger, TrialDialog, confirm)
         start.assert_called_once_with(trial_pages=3)
 
     def test_trial_cancel_does_not_start_translation(self):
         with patch.object(self.window, '_start_translation') as start:
-            self.use_modal(self.window._trial_btn.click, TrialDialog,
+            self.use_modal(self.window._task_trial_action.trigger, TrialDialog,
                            lambda dialog: self.press(dialog, QDialogButtonBox.StandardButton.Cancel))
         start.assert_not_called()
 

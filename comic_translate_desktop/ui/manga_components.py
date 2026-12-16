@@ -12,7 +12,7 @@ from shiboken6 import isValid
 
 from . import halftone as _halftone
 from . import theme as _theme_mod
-from .theme import decor_suppressed, skin_icon_path, theme, theme_changed, theme_name, ui_font
+from .theme import connect_theme_changed, decor_suppressed, skin_icon_path, theme, theme_name, ui_font
 from .halftone import COMPACT_BREAKPOINT, draw_tone
 from .motion import reduced_motion
 
@@ -490,7 +490,7 @@ class FestiveListOverlay(QWidget):
             model.rowsRemoved.connect(self._schedule_refresh)
             model.modelReset.connect(self._schedule_refresh)
             model.layoutChanged.connect(self._schedule_refresh)
-        theme_changed.changed.connect(self._schedule_refresh)
+        connect_theme_changed(self, self._schedule_refresh)
         self.show()
         self.raise_()
 
@@ -833,66 +833,63 @@ class PanelHeading(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         top = 2 if self.sidebar else 0
-        self._number.setGeometry(0, top + 3, 24, 26)
-        self._title.setGeometry(32 if self._number.text() else 0, top,
-                                self._title.sizeHint().width() + 5, 30)
+        has_num = bool(self._number.text())
+        start_x = 32 if has_num else 0
+        self._number.setGeometry(0, top + 3, 24 if has_num else 0, 26)
+        avail = max(0, self.width() - start_x)
+        title_w = min(avail, self._title.sizeHint().width() + 5)
+        self._title.setGeometry(start_x, top, title_w, 30)
 
     def paintEvent(self, event):
+        pal = theme()
+        if pal.get('decor') != 'christmas' or decor_suppressed(self):
+            # Headings stay clean and legible without background screentone clutter.
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         w, h = self.width(), self.height()
-        pal = theme()
         compact = self.window().width() < COMPACT_BREAKPOINT
-        if pal.get('decor') == 'christmas' and not decor_suppressed(self):
-            holly_size = 20.0 if self.sidebar else 19.0
-            holly_x = float(self._title.x() + self._title.width() + 4)
-            holly_y = (h - holly_size) / 2.0
-            strip_start = holly_x
-            if holly_x + holly_size <= w - 2:
-                draw_holly_sprig(p, QRectF(holly_x, holly_y, holly_size, holly_size))
-                strip_start = holly_x + holly_size + 4.0
+        holly_size = 20.0 if self.sidebar else 19.0
+        holly_x = float(self._title.x() + self._title.width() + 4)
+        holly_y = (h - holly_size) / 2.0
+        strip_start = holly_x
+        if holly_x + holly_size <= w - 2:
+            draw_holly_sprig(p, QRectF(holly_x, holly_y, holly_size, holly_size))
+            strip_start = holly_x + holly_size + 4.0
 
-                comp_name = self.festive_companion_icon()
-                comp_size = 16.0
-                comp_x = strip_start
-                comp_y = (h - comp_size) / 2.0
-                if comp_x + comp_size <= w - 4:
-                    comp_rect = QRectF(comp_x, comp_y, comp_size, comp_size)
-                    if comp_name == 'santa-hat':
-                        draw_santa_hat(p, comp_rect, angle_deg=-10.0)
-                    elif not draw_skin_svg(p, comp_name, comp_rect):
-                        if comp_name == 'snowflake':
-                            draw_snowflake_mark(
-                                p,
-                                comp_rect.center(),
-                                comp_size * 0.36,
-                                QColor(pal.get('ice', pal['snow'])),
-                            )
-                        else:
-                            p.setPen(Qt.NoPen)
-                            p.setBrush(QColor(pal['candle']))
-                            p.drawEllipse(comp_rect.center(), comp_size * 0.28, comp_size * 0.28)
-                    strip_start = comp_x + comp_size + 6.0
-                else:
-                    strip_start = holly_x + holly_size + 6.0
+            comp_name = self.festive_companion_icon()
+            comp_size = 16.0
+            comp_x = strip_start
+            comp_y = (h - comp_size) / 2.0
+            if comp_x + comp_size <= w - 4:
+                comp_rect = QRectF(comp_x, comp_y, comp_size, comp_size)
+                if comp_name == 'santa-hat':
+                    draw_santa_hat(p, comp_rect, angle_deg=-10.0)
+                elif not draw_skin_svg(p, comp_name, comp_rect):
+                    if comp_name == 'snowflake':
+                        draw_snowflake_mark(
+                            p,
+                            comp_rect.center(),
+                            comp_size * 0.36,
+                            QColor(pal.get('ice', pal['snow'])),
+                        )
+                    else:
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(QColor(pal['candle']))
+                        p.drawEllipse(comp_rect.center(), comp_size * 0.28, comp_size * 0.28)
+                strip_start = comp_x + comp_size + 6.0
+            else:
+                strip_start = holly_x + holly_size + 6.0
 
-            tone_width = min(72 if self.sidebar else 120, max(0, int(w - strip_start - 6)))
-            if tone_width > 20:
-                draw_snow_halftone(
-                    p,
-                    QRectF(w - tone_width, 0, tone_width, h - 2),
-                    compact=compact,
-                    direction='right',
-                    opacity=0.90 if theme_name() == 'light' else 0.80,
-                )
-        else:
-            end = min(w, self._title.x() + self._title.width() + 10)
-            tone_width = min(72 if self.sidebar else 120, max(0, w - end - 12))
-            if tone_width > 24:
-                p.setOpacity(.28)
-                draw_tone(p, QRectF(w - tone_width, 0, tone_width, h - 2),
-                          compact=compact,
-                          profile='section', direction='right')
+        tone_width = min(72 if self.sidebar else 120, max(0, int(w - strip_start - 6)))
+        if tone_width > 20:
+            draw_snow_halftone(
+                p,
+                QRectF(w - tone_width, 0, tone_width, h - 2),
+                compact=compact,
+                direction='right',
+                opacity=0.90 if theme_name() == 'light' else 0.80,
+            )
         p.end()
 
 

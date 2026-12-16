@@ -9,7 +9,7 @@ from shiboken6 import isValid
 from ..i18n import UI_LANGUAGES, normalize_ui_language, tr
 from .halftone import draw_tone
 from .manga_components import draw_snow_halftone
-from .theme import brand_font, refresh_style, theme, theme_changed, ui_font
+from .theme import brand_font, connect_theme_changed, refresh_style, theme, ui_font
 from .window_chrome import apply_window_chrome
 
 
@@ -149,7 +149,7 @@ class InterfaceLanguageDialog(QDialog):
         self._language = current
         self._preview_language()
         self._sync_festive_header()
-        theme_changed.changed.connect(self._on_theme_changed)
+        connect_theme_changed(self, self._on_theme_changed)
 
     def _sync_festive_header(self):
         if theme().get('decor') == 'christmas':

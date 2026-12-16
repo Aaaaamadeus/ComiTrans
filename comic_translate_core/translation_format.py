@@ -99,7 +99,8 @@ def unsupported_option(error, *names):
     return (any(name in message for name in names)
             and any(word in message for word in ('unsupported', 'not support', 'unknown',
                                                  'unrecognized', 'invalid', 'not allowed',
-                                                 '不支持', '不允许')))
+                                                 'may not', 'cannot be',
+                                                 '不支持', '不允许', '无效')))
 
 
 class ResponseFormatCapabilities:
@@ -108,6 +109,7 @@ class ResponseFormatCapabilities:
 
     def __init__(self):
         self._levels = {}
+        self._rejected_options = set()
         self._lock = Lock()
 
     def mode(self, endpoint, model):
@@ -119,3 +121,11 @@ class ResponseFormatCapabilities:
             level = max(self._levels.get((endpoint, model), 0), self.modes.index(rejected) + 1)
             self._levels[(endpoint, model)] = min(level, len(self.modes)-1)
             return self.modes[self._levels[(endpoint, model)]]
+
+    def option_rejected(self, endpoint, model, option_key) -> bool:
+        with self._lock:
+            return (endpoint, model, option_key) in self._rejected_options
+
+    def mark_option_rejected(self, endpoint, model, option_key) -> None:
+        with self._lock:
+            self._rejected_options.add((endpoint, model, option_key))

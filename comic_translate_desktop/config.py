@@ -10,6 +10,7 @@ from comic_translate_core.detector_paths import LEGACY_PATH, SPLIT_PATH, REGION_
 from comic_translate_core.chinese import normalize_target_language
 from comic_translate_core.layout_options import normalize_text_color, normalize_vertical_alignment
 from comic_translate_core.windows_install import data_directory
+from comic_translate_core.model_options import normalize_temperature, normalize_thinking_level
 from .i18n import normalize_ui_language
 from comic_translate_core.languages import (
     OCR_DEFAULTS, OCR_CONFIG_KEYS, effective_ocr_backend, source_language, validate_ocr_config,
@@ -246,6 +247,11 @@ def load_ai_config() -> dict[str, Any]:
     ocr_config = {key: raw.get(key, default) for key, default in OCR_DEFAULTS.items()}
     ocr_config["source_language"] = str(raw.get("source_language") or "ja").strip().lower()
     use_gpu = bool(raw.get("use_gpu", True))
+    thinking_level = normalize_thinking_level(
+        raw.get("thinking_level"),
+        disable_thinking=raw.get("disable_thinking", True),
+    )
+    temperature = normalize_temperature(raw.get("temperature"))
     detector_setting = detector_model_setting(raw.get("detector_model"))
     detector_path = _detector_path(detector_setting)
     legacy = _resolve_model_path(None, LEGACY_PATH)
@@ -278,7 +284,9 @@ def load_ai_config() -> dict[str, Any]:
         # 实验开关：多模态下是否让 AI 参与字体族判别（默认关闭，见 docs/FONT_STYLE_STRATEGY.md §4.14）
         "multimodal_font_probe": bool(raw.get("multimodal_font_probe", False)),
         # 关闭思考模式可显著省 token（翻译 completion 214→51，见 §4.15），默认开启
-        "disable_thinking": bool(raw.get("disable_thinking", True)),
+        "disable_thinking": thinking_level == "off",
+        "thinking_level": thinking_level,
+        "temperature": temperature,
         "font_probe_samples": _clamped_int(raw.get("font_probe_samples"), "font_probe_samples"),
         "watermark_enabled": bool(raw.get("watermark_enabled", True)),
         "signature_enabled": bool(raw.get("signature_enabled", False)),
@@ -316,6 +324,8 @@ def load_ai_config() -> dict[str, Any]:
 def save_ai_config(updates: dict[str, Any]) -> dict[str, Any]:
     raw = load_yaml(CONFIG_PATH)
     for key, value in updates.items():
+        if key in ("temperature", "thinking_level", "disable_thinking"):
+            continue
         if key == "ui_seasonal_skin" and value is not None:
             raw[key] = normalize_seasonal_skin(value)
         elif key in _NULLABLE_CONFIG_KEYS:
@@ -328,6 +338,26 @@ def save_ai_config(updates: dict[str, Any]) -> dict[str, Any]:
     for key, default in defaults.items():
         if key in raw:
             raw[key] = _model_path_setting(raw[key], default)
+    if "temperature" in updates:
+        temperature = normalize_temperature(updates["temperature"])
+        if temperature is None:
+            raw.pop("temperature", None)
+        else:
+            raw["temperature"] = temperature
+    if updates.get("thinking_level") is not None:
+        level = normalize_thinking_level(
+            updates["thinking_level"],
+            disable_thinking=updates.get("disable_thinking"),
+        )
+        raw["thinking_level"] = level
+        if "disable_thinking" in updates and updates["disable_thinking"] is not None:
+            raw["disable_thinking"] = bool(updates["disable_thinking"])
+        else:
+            raw["disable_thinking"] = (level == "off")
+    elif "disable_thinking" in updates and updates["disable_thinking"] is not None:
+        disabled = bool(updates["disable_thinking"])
+        raw["disable_thinking"] = disabled
+        raw["thinking_level"] = "off" if disabled else "default"
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         yaml.safe_dump(raw, f, allow_unicode=True, sort_keys=False, default_flow_style=False)

@@ -12,7 +12,7 @@ from ..i18n import tr
 from . import theme as _theme_mod
 from .halftone import draw_tone
 from .manga_components import draw_snow_halftone
-from .theme import apply_card_shadow, set_themed_icon, set_themed_pixmap, theme, theme_changed, ui_font
+from .theme import apply_card_shadow, connect_theme_changed, set_themed_icon, set_themed_pixmap, theme, ui_font
 
 from .motion import fade_in
 
@@ -199,7 +199,7 @@ class StarPrompt(QFrame):
         layout.addLayout(actions)
 
         apply_card_shadow(self, blur=20, y_offset=4)
-        theme_changed.changed.connect(self._on_theme_changed)
+        connect_theme_changed(self, self._on_theme_changed)
 
         self._idle_timer = QTimer(self)
         self._idle_timer.setSingleShot(True)
