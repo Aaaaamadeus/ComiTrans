@@ -1629,6 +1629,15 @@ class MainWindow(QMainWindow):
         self._active_window_icon_path = icon_path
         self.setWindowIcon(QIcon(str(icon_path)))
 
+    def _visible_garland_height(self) -> int:
+        garland = getattr(self, '_garland_strip', None)
+        if garland is None or not isValid(garland) or garland.isHidden():
+            return 0
+        height_fn = getattr(garland, 'height_for_width', None)
+        if callable(height_fn):
+            return max(0, int(height_fn(self.width())))
+        return max(0, garland.height() or garland.sizeHint().height())
+
     def _sync_garland_visibility(self) -> None:
         if not isValid(self) or not hasattr(self, '_garland_strip') or not isValid(self._garland_strip):
             return
@@ -1638,9 +1647,12 @@ class MainWindow(QMainWindow):
             and self.tabs.currentWidget() is self.error_log_page
         )
         show_garland = is_christmas_decor() and not on_diagnosis
+        was_visible = not self._garland_strip.isHidden()
         self._garland_strip.setVisible(show_garland)
         if show_garland:
             self._garland_strip.update()
+        if was_visible != show_garland:
+            self._apply_compact_layout()
 
     def _sync_festive_shell(self) -> None:
         if not isValid(self):
@@ -1859,16 +1871,17 @@ class MainWindow(QMainWindow):
         content_height = self._pref_content.sizeHint().height()
         if content_height <= 0:
             content_height = 276
+        garland_h = self._visible_garland_height()
         if self.height() < 760:
             stage_visible = (
                 hasattr(self, 'stage_focus')
                 and not self.stage_focus.isHidden()
             )
-            reserve = 392 + (40 if stage_visible else 0)
+            reserve = 392 + garland_h + (40 if stage_visible else 0)
             available = max(56, self.height() - reserve)
             return min(max(240, min(content_height + 6, 300)), available)
 
-        cap = min(320, max(220, self.height() - 500))
+        cap = min(320, max(220, self.height() - 500 - garland_h))
         return max(220, min(content_height + 6, cap))
 
     def _unfreeze_pref_content(self) -> None:

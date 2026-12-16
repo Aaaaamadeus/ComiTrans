@@ -12,7 +12,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSettings, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QGroupBox
@@ -479,6 +479,51 @@ class ChristmasIntegrationTests(unittest.TestCase):
                 self.assertFalse(window._topbar_festive_badge.isVisible())
                 self.assertFalse(window._garland_strip.isVisible())
                 self.assertEqual(window._garland_strip.active_timer_count(), 0)
+
+    def test_compact_820x480_preferences_fit_with_christmas_garland(self):
+        window = self._make_window(ui_theme='light', seasonal_skin='on')
+        page = self._create_editor_fixture(self.root / 'compact_820')
+        window._add_paths([str(page)])
+        window.resize(820, 480)
+        QApplication.processEvents()
+        window._pref_toggle.click()
+        QTest.qWait(50)
+
+        self.assertTrue(window._garland_strip.isVisible())
+        self.assertTrue(window._pref_container.isVisible())
+        card = window.findChild(type(window._pref_container.parentWidget()), 'controlCard')
+        self.assertIsNotNone(card)
+        pref_rect_on = QRect(
+            window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
+            window._pref_container.size(),
+        )
+        self.assertTrue(
+            card.rect().contains(pref_rect_on),
+            f'pref_container overflowed controlCard with garland: {pref_rect_on} vs {card.rect()}',
+        )
+
+        # Toggling skin off and back on while expanded re-syncs preference height cleanly.
+        apply_theme(self.app, 'light', skin='')
+        QApplication.processEvents()
+        self.assertFalse(window._garland_strip.isVisible())
+        pref_rect_off = QRect(
+            window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
+            window._pref_container.size(),
+        )
+        self.assertGreater(pref_rect_off.height(), pref_rect_on.height())
+        self.assertTrue(card.rect().contains(pref_rect_off))
+
+        apply_theme(self.app, 'light', skin=CHRISTMAS_SKIN)
+        QApplication.processEvents()
+        self.assertTrue(window._garland_strip.isVisible())
+        pref_rect_back = QRect(
+            window._pref_container.mapTo(card, window._pref_container.rect().topLeft()),
+            window._pref_container.size(),
+        )
+        self.assertTrue(
+            card.rect().contains(pref_rect_back),
+            f'pref_container overflowed after re-enabling garland: {pref_rect_back} vs {card.rect()}',
+        )
 
     def test_no_hardcoded_christmas_hex_colors_outside_theme_module(self):
         ui_dir = Path(__file__).resolve().parents[1] / 'comic_translate_desktop' / 'ui'
