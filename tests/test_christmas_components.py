@@ -12,19 +12,22 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QWidget
 
 from comic_translate_desktop.ui import halftone, manga_components, window_chrome
 from comic_translate_desktop.ui.language_dialog import InterfaceLanguageDialog
 from comic_translate_desktop.ui.manga_components import (
+    FestiveListOverlay,
     PanelHeading,
     StageFocus,
+    attach_festive_list_overlay,
     draw_holly_sprig,
     draw_status_dot,
     status_indicator_spec,
 )
+from comic_translate_desktop.ui.preview import EmptyPreview, PageCanvas
 from comic_translate_desktop.ui.motion import set_reduced_motion
 from comic_translate_desktop.ui.star_prompt import (
     REPOSITORY_URL,
@@ -176,6 +179,167 @@ class ChristmasComponentsTests(unittest.TestCase):
             heading.grab()
             self.assertTrue(draw_tone_mock.called)
             self.assertEqual(draw_tone_mock.call_args.kwargs.get('profile'), 'snow')
+
+    def test_panel_heading_companion_icons_are_deterministic_and_suppressed_on_diagnosis(self):
+        self.assertEqual(PanelHeading('01', '漫画队列', sidebar=True).festive_companion_icon(), 'santa-hat')
+        self.assertEqual(PanelHeading('02', '检查结果').festive_companion_icon(), 'bauble-bubble')
+        self.assertEqual(PanelHeading('03', '详细日志').festive_companion_icon(), 'snowflake')
+        self.assertEqual(PanelHeading('01', '页面', sidebar=True).festive_companion_icon(), 'star')
+        h_custom_a = PanelHeading('04', '章节列表')
+        h_custom_b = PanelHeading('04', '章节列表')
+        self.assertEqual(h_custom_a.festive_companion_icon(), h_custom_b.festive_companion_icon())
+        self.assertIn(h_custom_a.festive_companion_icon(), manga_components._HEADING_COMPANION_ICONS)
+
+        # Diagnosis opt-out (no_festive_decor) suppresses holly, companion icon, and snow halftone.
+        apply_theme(self.app, 'dark', skin='christmas')
+        host = QWidget()
+        host.setProperty('no_festive_decor', True)
+        heading = PanelHeading('01', '漫画队列', host, sidebar=True)
+        heading.setGeometry(0, 0, 320, 36)
+        host.resize(320, 40)
+        host.show()
+        self.addCleanup(destroy_widget, host)
+        self.app.processEvents()
+        with patch.object(manga_components, 'draw_holly_sprig') as holly_mock, \
+             patch.object(manga_components, 'draw_santa_hat') as hat_mock, \
+             patch.object(manga_components, 'draw_snow_halftone') as snow_mock:
+            heading.grab()
+            holly_mock.assert_not_called()
+            hat_mock.assert_not_called()
+            snow_mock.assert_not_called()
+
+    def test_step_panel_christmas_pine_wire_brass_socket_sparkles_and_running_santa_crown(self):
+        for mode in ('light', 'dark'):
+            with self.subTest(mode=mode):
+                apply_theme(self.app, mode, skin='christmas')
+                pal = theme()
+                panel = StepPanel()
+                panel.resize(960, 112)
+                panel.show()
+                self.addCleanup(destroy_widget, panel)
+
+                panel.consume_event(dict(page_id='1:1', page_label='p1', stage='start', state='done', message='ok'))
+                panel.consume_event(dict(page_id='1:1', page_label='p1', stage='detect', state='running', message='run'))
+                self.app.processEvents()
+                img = panel.grab().toImage()
+
+                # Pine needle accents along wire between start and detect
+                r_start = panel._node_rects['start']
+                r_detect = panel._node_rects['detect']
+                wire_gap = QRectF(r_start.right(), r_start.top(), r_detect.left() - r_start.right(), r_start.height())
+                self.assertTrue(_image_has_color(img, pal['pine'], rect=wire_gap, tolerance=70))
+
+                # Running node crowned with a miniature Santa hat on top-left shoulder
+                crown_rect = QRectF(r_detect.left() - 4, r_detect.top() - 10, 18, 16)
+                self.assertTrue(_image_has_color(img, pal['accent'], rect=crown_rect, tolerance=70))
+
+                # Completed bulb shows candle gold socket/sparkle alongside its cycle color
+                done_bulb = QRectF(r_start.left(), r_start.top() - 4, 28, r_start.height() + 8)
+                self.assertTrue(_image_has_color(img, pal['candle'], rect=done_bulb, tolerance=75))
+
+    def test_empty_preview_stage_swags_and_snowdrift_trees_in_christmas_and_clean_in_base(self):
+        for mode in ('light', 'dark'):
+            with self.subTest(mode=mode):
+                apply_theme(self.app, mode, skin='')
+                stage = EmptyPreview()
+                stage.resize(860, 400)
+                stage.show()
+                self.addCleanup(destroy_widget, stage)
+                self.app.processEvents()
+                base_img = stage.grab().toImage()
+                # Base monochrome mode has no crimson accent pixels in top-right or bottom-left flanks
+                apply_theme(self.app, mode, skin='christmas')
+                pal = theme()
+                self.app.processEvents()
+                xmas_img = stage.grab().toImage()
+
+                self.assertFalse(_image_has_color(base_img, pal['accent'], rect=QRectF(0, 0, 180, 120), tolerance=35))
+                # Top-left & top-right pine swags + holly + hanging ornaments
+                self.assertTrue(_image_has_color(xmas_img, pal['pine'], rect=QRectF(0, 0, 180, 120), tolerance=65))
+                self.assertTrue(_image_has_color(xmas_img, pal['accent'], rect=QRectF(0, 0, 180, 120), tolerance=65))
+                self.assertTrue(_image_has_color(xmas_img, pal['pine'], rect=QRectF(680, 0, 180, 120), tolerance=65))
+                self.assertTrue(_image_has_color(xmas_img, pal['candle'], rect=QRectF(680, 0, 180, 140), tolerance=75))
+                # Bottom snowdrift + miniature Christmas trees on flanks
+                self.assertTrue(_image_has_color(xmas_img, pal['pine'], rect=QRectF(0, 320, 160, 80), tolerance=65))
+                self.assertTrue(_image_has_color(xmas_img, pal['pine'], rect=QRectF(700, 320, 160, 80), tolerance=65))
+
+    def test_page_canvas_outer_margin_decor_respects_48px_threshold_and_never_touches_page_pixels(self):
+        for mode in ('light', 'dark'):
+            with self.subTest(mode=mode):
+                apply_theme(self.app, mode, skin='christmas')
+                pal = theme()
+                canvas = PageCanvas()
+                page_pix = QPixmap(200, 280)
+                page_pix.fill(QColor(Qt.white))
+                canvas.set_view(page_pix, 1.0, QSize(600, 400))
+                canvas.show()
+                self.addCleanup(destroy_widget, canvas)
+                self.app.processEvents()
+
+                shot = canvas.grab().toImage()
+                page_rect = canvas.page_rect()
+                # Margin is 200px (>= 48px): outer top corners draw pine + holly accents
+                self.assertTrue(_image_has_color(shot, pal['pine'], rect=QRectF(0, 0, 90, 90), tolerance=65))
+                self.assertTrue(_image_has_color(shot, pal['accent'], rect=QRectF(0, 0, 90, 90), tolerance=65))
+                self.assertTrue(_image_has_color(shot, pal['pine'], rect=QRectF(510, 0, 90, 90), tolerance=65))
+
+                # Manga page interior remains 100% pure untouched white
+                inner = page_rect.adjusted(2, 2, -2, -2)
+                for pt in (
+                    inner.topLeft(),
+                    inner.topRight(),
+                    inner.bottomLeft(),
+                    inner.bottomRight(),
+                    inner.center(),
+                ):
+                    self.assertEqual(shot.pixelColor(int(pt.x()), int(pt.y())), QColor(Qt.white))
+
+                # Shrink viewport so margin < 48px -> outer festive clusters stay hidden
+                canvas.set_view(page_pix, 1.0, QSize(240, 320))
+                self.app.processEvents()
+                tight_shot = canvas.grab().toImage()
+                self.assertFalse(_image_has_color(tight_shot, pal['pine'], rect=QRectF(0, 0, 40, 40), tolerance=45))
+                self.assertFalse(_image_has_color(tight_shot, pal['accent'], rect=QRectF(0, 0, 40, 40), tolerance=45))
+
+    def test_festive_list_overlay_vignette_space_threshold_and_selected_santa_hat(self):
+        apply_theme(self.app, 'light', skin='christmas')
+        pal = theme()
+        lst = QListWidget()
+        lst.resize(220, 320)
+        overlay = attach_festive_list_overlay(lst, hat_corner='top-left')
+        self.assertIsInstance(overlay, FestiveListOverlay)
+        self.assertTrue(overlay.testAttribute(Qt.WA_TransparentForMouseEvents))
+        self.assertEqual(overlay.focusPolicy(), Qt.NoFocus)
+
+        item = QListWidgetItem('page01.png')
+        item.setSizeHint(QSize(180, 88))
+        lst.addItem(item)
+        lst.setCurrentItem(item)
+        lst.show()
+        self.addCleanup(destroy_widget, lst)
+        self.app.processEvents()
+
+        # Ample empty space (>= 72px) renders vignette + selected item Santa hat
+        v_rect = overlay.vignette_rect()
+        h_rect = overlay.selected_hat_rect()
+        self.assertIsNotNone(v_rect)
+        self.assertIsNotNone(h_rect)
+        shot = lst.viewport().grab().toImage()
+        self.assertTrue(_image_has_color(shot, pal['pine'], rect=v_rect, tolerance=65))
+        self.assertTrue(_image_has_color(shot, pal['accent'], rect=v_rect, tolerance=65))
+        self.assertTrue(_image_has_color(shot, pal['accent'], rect=h_rect, tolerance=65))
+
+        # Tight compact height (< 72px empty space below card) suppresses vignette cleanly
+        lst.resize(220, 130)
+        self.app.processEvents()
+        self.assertIsNone(overlay.vignette_rect())
+
+        # Base mode paints nothing
+        apply_theme(self.app, 'light', skin='')
+        lst.resize(220, 320)
+        self.app.processEvents()
+        base_shot = lst.viewport().grab().toImage()
+        self.assertFalse(_image_has_color(base_shot, pal['pine'], rect=QRectF(0, 220, 220, 100), tolerance=35))
 
     def test_status_indicator_semantics_and_stage_focus_in_christmas_mode(self):
         for mode in ('light', 'dark'):

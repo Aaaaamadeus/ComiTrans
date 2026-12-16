@@ -12,7 +12,8 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PIL import Image
-from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QGroupBox
 
@@ -378,6 +379,74 @@ class ChristmasIntegrationTests(unittest.TestCase):
             calls.clear()
             apply_theme(self.app, 'dark', skin=CHRISTMAS_SKIN)
             self.assertEqual(calls, [])
+
+    def test_mainwindow_garland_overlay_topbar_hat_dropzone_and_sidebar_vignettes(self):
+        set_festive_freeze(True, seed=20261225)
+        for mode in ('light', 'dark'):
+            with self.subTest(mode=mode):
+                window = self._make_window(ui_theme=mode, seasonal_skin='on')
+                pal = theme()
+
+                # Topbar ready-status Santa hat badge is visible, mouse-transparent, non-focusable.
+                self.assertTrue(window._topbar_festive_badge.isVisible())
+                self.assertTrue(window._topbar_festive_badge.testAttribute(Qt.WA_TransparentForMouseEvents))
+                self.assertEqual(window._topbar_festive_badge.focusPolicy(), Qt.NoFocus)
+
+                # GarlandStrip floats as a child overlay on central (not in root QVBoxLayout),
+                # positioned along topBar bottom edge so it steals 0px of vertical workspace.
+                root_layout = window.centralWidget().layout()
+                self.assertEqual(root_layout.indexOf(window._garland_strip), -1)
+                self.assertTrue(window._garland_strip.isVisible())
+                self.assertEqual(window._garland_strip.y(), window._top_bar.geometry().bottom())
+                self.assertEqual(window._garland_strip.width(), window.centralWidget().width())
+
+                # Drop zone overlay & sidebar list overlays are mouse-transparent and non-focusable.
+                for overlay in (
+                    window._drop_zone_decor,
+                    window._file_list_festive,
+                    window.editor_page._page_list_festive,
+                ):
+                    self.assertTrue(overlay.testAttribute(Qt.WA_TransparentForMouseEvents))
+                    self.assertEqual(overlay.focusPolicy(), Qt.NoFocus)
+
+                # Queue sidebar renders drop-zone Santa hat & lower festive vignette.
+                self.assertIsNotNone(window._file_list_festive.vignette_rect())
+                queue_panel = window._drop_zone.parentWidget()
+                queue_img = queue_panel.grab().toImage()
+                hat_r = window._drop_zone_decor.hat_rect()
+                holly_r = window._drop_zone_decor.holly_rect()
+                accent = QColor(pal['accent'])
+                pine = QColor(pal['pine'])
+                hat_has_accent = any(
+                    abs(queue_img.pixelColor(x, y).red() - accent.red()) <= 65
+                    and abs(queue_img.pixelColor(x, y).green() - accent.green()) <= 65
+                    and abs(queue_img.pixelColor(x, y).blue() - accent.blue()) <= 65
+                    for y in range(max(0, int(hat_r.top())), min(queue_img.height(), int(hat_r.bottom()) + 1))
+                    for x in range(max(0, int(hat_r.left())), min(queue_img.width(), int(hat_r.right()) + 1))
+                )
+                holly_has_pine = any(
+                    abs(queue_img.pixelColor(x, y).red() - pine.red()) <= 65
+                    and abs(queue_img.pixelColor(x, y).green() - pine.green()) <= 65
+                    and abs(queue_img.pixelColor(x, y).blue() - pine.blue()) <= 65
+                    for y in range(max(0, int(holly_r.top())), min(queue_img.height(), int(holly_r.bottom()) + 1))
+                    for x in range(max(0, int(holly_r.left())), min(queue_img.width(), int(holly_r.right()) + 1))
+                )
+                self.assertTrue(hat_has_accent)
+                self.assertTrue(holly_has_pine)
+
+                # Editor sidebar shows lower vignette + selected page perched Santa hat.
+                page_path = self._create_editor_fixture(self.root / f'ed_decor_{mode}')
+                window.tabs.setCurrentWidget(window.editor_page)
+                self.assertTrue(window.editor_page.load_page(page_path))
+                QApplication.processEvents()
+                self.assertIsNotNone(window.editor_page._page_list_festive.selected_hat_rect())
+                self.assertIsNotNone(window.editor_page._page_list_festive.vignette_rect())
+
+                # Turning skin off cleanly hides topbar badge & garland.
+                apply_theme(self.app, mode, skin='')
+                QApplication.processEvents()
+                self.assertFalse(window._topbar_festive_badge.isVisible())
+                self.assertFalse(window._garland_strip.isVisible())
 
     def test_no_hardcoded_christmas_hex_colors_outside_theme_module(self):
         ui_dir = Path(__file__).resolve().parents[1] / 'comic_translate_desktop' / 'ui'

@@ -10,6 +10,7 @@ import uuid
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QPropertyAnimation,
     QRect,
     QRectF,
@@ -119,13 +120,79 @@ from .preview import ImagePreview
 from .log_panel import LogPanel
 from .font_picker import TranslationFontPicker
 from .color_picker import TextColorPicker
-from .manga_components import PanelHeading, StageFocus
+from .manga_components import (
+    FestiveBadgeIcon,
+    PanelHeading,
+    StageFocus,
+    attach_festive_list_overlay,
+    draw_holly_sprig,
+    draw_santa_hat,
+)
 from .step_panel import STAGE_LABELS, STAGE_ORDER
 from .star_prompt import StarPrompt, STAR_PROMPT_PROBABILITY
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 DOCUMENT_EXTS = IMAGE_EXTS | PROJECT_EXTS
+
+
+class _DropZoneDecorOverlay(QWidget):
+    """Mouse-transparent Christmas Santa hat & holly corner overlay for the queue drop zone."""
+
+    def __init__(self, drop_zone: QWidget, host: QWidget) -> None:
+        super().__init__(host)
+        self._drop_zone = drop_zone
+        self._host = host
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setGeometry(host.rect())
+        host.installEventFilter(self)
+        drop_zone.installEventFilter(self)
+        theme_changed.changed.connect(self._refresh)
+        self.show()
+        self.raise_()
+
+    def _refresh(self, *_args) -> None:
+        if not isValid(self) or not isValid(self._host):
+            return
+        if self.geometry() != self._host.rect():
+            self.setGeometry(self._host.rect())
+        self.raise_()
+        self.update()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched in (self._host, self._drop_zone) and isValid(self) and isValid(self._host):
+            if event.type() in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.Hide, QEvent.LayoutRequest):
+                self._refresh()
+        return super().eventFilter(watched, event)
+
+    def hat_rect(self) -> QRectF:
+        """Return the perched top-right Santa hat rect relative to host."""
+        r = QRectF(self._drop_zone.geometry())
+        hat_size = 24.0
+        x = min(float(self.width()) - hat_size - 1.0, r.right() - 17.0)
+        y = max(1.0, r.top() - 11.0)
+        return QRectF(x, y, hat_size, hat_size)
+
+    def holly_rect(self) -> QRectF:
+        """Return the bottom-left holly corner rect relative to host."""
+        r = QRectF(self._drop_zone.geometry())
+        holly_size = 18.0
+        x = max(1.0, r.left() - 4.0)
+        y = min(float(self.height()) - holly_size - 1.0, r.bottom() - 14.0)
+        return QRectF(x, y, holly_size, holly_size)
+
+    def paintEvent(self, event) -> None:
+        if not is_christmas_decor() or not isValid(self._drop_zone) or not self._drop_zone.isVisible():
+            return
+        r = self._drop_zone.geometry()
+        if r.width() < 40 or r.height() < 40:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        draw_santa_hat(p, self.hat_rect(), angle_deg=16.0)
+        draw_holly_sprig(p, self.holly_rect())
+        p.end()
 
 
 class _TopBarFrame(QFrame):
@@ -268,6 +335,10 @@ class MainWindow(QMainWindow):
         self.update_button.setCursor(Qt.PointingHandCursor)
         self.update_button.hide()
         header.addWidget(self.update_button, 0, Qt.AlignVCenter)
+        self._topbar_festive_badge = FestiveBadgeIcon('santa-hat', size=18, angle_deg=-10.0, parent=top_bar)
+        self._topbar_festive_badge.setObjectName('topbarFestiveBadge')
+        self._topbar_festive_badge.setVisible(is_christmas_decor())
+        header.addWidget(self._topbar_festive_badge, 0, Qt.AlignVCenter)
         self.status_pill = QFrame()
         self.status_pill.setObjectName('statusPill')
         self.status_pill.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
@@ -315,9 +386,12 @@ class MainWindow(QMainWindow):
         self._more_btn.setMenu(more_menu)
         header.addWidget(self._more_btn)
         root.addWidget(top_bar)
+        top_bar.installEventFilter(self)
+        central.installEventFilter(self)
+        # Position GarlandStrip as a mouse-transparent floating overlay along top_bar's bottom edge
+        # so it drapes cleanly without clipping nav labels or stealing vertical space at 820x480.
         self._garland_strip = GarlandStrip(central)
         self._garland_strip.setVisible(is_christmas_decor())
-        root.addWidget(self._garland_strip)
         self.tabs = QStackedWidget()
         self.translate_tab = QWidget()
         auto_layout = QVBoxLayout(self.translate_tab)
@@ -412,6 +486,7 @@ class MainWindow(QMainWindow):
         self._drop_hint = hint
         drop.addWidget(hint)
         layout.addWidget(self._drop_zone)
+        self._drop_zone_decor = _DropZoneDecorOverlay(self._drop_zone, group)
         self.file_list = QListWidget()
         self.file_list.setIconSize(QSize(48, 64))
         self.file_list.setWordWrap(True)
@@ -420,6 +495,7 @@ class MainWindow(QMainWindow):
         self.file_list.setAccessibleName(tr('漫画文件队列'))
         self.file_list.itemSelectionChanged.connect(self._on_file_selection)
         install_list_motion(self.file_list)
+        self._file_list_festive = attach_festive_list_overlay(self.file_list, hat_corner='top-left')
         layout.addWidget(self.file_list, 1)
         buttons = QHBoxLayout()
         self._remove_btn = QPushButton(tr('移除选中'))
@@ -1556,14 +1632,57 @@ class MainWindow(QMainWindow):
         self._active_window_icon_path = icon_path
         self.setWindowIcon(QIcon(str(icon_path)))
 
+    def _position_garland_strip(self) -> None:
+        if not isValid(self) or not hasattr(self, '_garland_strip') or not isValid(self._garland_strip):
+            return
+        central = self.centralWidget()
+        if central is None or not isValid(central) or not hasattr(self, '_top_bar') or not isValid(self._top_bar):
+            return
+        top_rect = self._top_bar.geometry()
+        w = max(0, central.width())
+        y = max(0, top_rect.bottom())
+        height_fn = getattr(self._garland_strip, 'height_for_width', None)
+        if callable(height_fn):
+            h = int(height_fn(w))
+        else:
+            h = (
+                self._garland_strip.height()
+                or self._garland_strip.sizeHint().height()
+                or getattr(GarlandStrip, 'HEIGHT', 12)
+            )
+        self._garland_strip.setGeometry(0, y, w, max(1, h))
+        # Sync again if GarlandStrip's resizeEvent adjusted its own responsive height.
+        post_h = self._garland_strip.height()
+        if post_h > 0 and post_h != h:
+            self._garland_strip.setGeometry(0, y, w, post_h)
+        self._garland_strip.raise_()
+        for overlay_name in ('_snowfall', '_celebration', '_star_prompt', '_seasonal_notice'):
+            overlay = getattr(self, overlay_name, None)
+            if overlay is not None and isValid(overlay):
+                overlay.raise_()
+
+    def eventFilter(self, watched, event) -> bool:
+        if isValid(self) and watched in (getattr(self, '_top_bar', None), self.centralWidget()):
+            if event.type() in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.LayoutRequest):
+                self._position_garland_strip()
+        return super().eventFilter(watched, event)
+
     def _sync_festive_shell(self) -> None:
         if not isValid(self):
             return
         festive = is_christmas_decor()
+        if hasattr(self, '_topbar_festive_badge') and isValid(self._topbar_festive_badge):
+            self._topbar_festive_badge.setVisible(festive)
+            self._topbar_festive_badge.update()
         if hasattr(self, '_garland_strip') and isValid(self._garland_strip):
             self._garland_strip.setVisible(festive)
+            self._position_garland_strip()
         if hasattr(self, '_top_bar') and isValid(self._top_bar):
             self._top_bar.update()
+        for decor_name in ('_drop_zone_decor', '_file_list_festive'):
+            decor = getattr(self, decor_name, None)
+            if decor is not None and isValid(decor):
+                decor.update()
         self._sync_window_icon()
         for overlay_name in ('_snowfall', '_celebration', '_star_prompt', '_seasonal_notice'):
             overlay = getattr(self, overlay_name, None)
@@ -1980,11 +2099,13 @@ class MainWindow(QMainWindow):
         self._file_selection_label.setVisible(not compact)
         self._drop_hint.setVisible(not compact)
         self._drop_title.setVisible(self.height() >= 580)
+        self._position_garland_strip()
 
     def showEvent(self, event):
         super().showEvent(event)
         apply_window_chrome(self)
         self._apply_compact_layout()
+        self._position_garland_strip()
         QTimer.singleShot(0, self, self._apply_deferred_compact_layout)
         if getattr(self, '_pending_seasonal_notice', None):
             QTimer.singleShot(0, self, self._flush_pending_seasonal_notice)
@@ -1995,10 +2116,12 @@ class MainWindow(QMainWindow):
     def _apply_deferred_compact_layout(self) -> None:
         if isValid(self) and isValid(self._pref_container):
             self._apply_compact_layout()
+            self._position_garland_strip()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._apply_compact_layout()
+        self._position_garland_strip()
         if hasattr(self, '_star_prompt'):
             self._star_prompt.reposition()
         if hasattr(self, '_seasonal_notice'):

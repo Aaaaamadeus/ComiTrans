@@ -1,22 +1,582 @@
 """Reusable manga composition in Qt logical coordinates, without overlay input."""
 from __future__ import annotations
 from functools import lru_cache
+import math
 from ..i18n import tr
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRect, QRectF, QTimer, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QLabel, QListWidget, QSizePolicy, QWidget
+from shiboken6 import isValid
 
 from . import halftone as _halftone
-from .theme import decor_suppressed, skin_icon_path, theme, theme_name, ui_font
+from . import theme as _theme_mod
+from .theme import decor_suppressed, skin_icon_path, theme, theme_changed, theme_name, ui_font
 from .halftone import COMPACT_BREAKPOINT, draw_tone
 from .motion import reduced_motion
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
     return QSvgRenderer(path_str)
+
+
+def _skin_bulb_colors(palette: dict | None = None) -> list[QColor]:
+    pal = theme() if palette is None else palette
+    helper = getattr(_theme_mod, 'festive_bulb_colors', None)
+    if callable(helper):
+        return [c if isinstance(c, QColor) else QColor(c) for c in helper(pal)]
+    return [
+        QColor(pal['accentLine']),
+        QColor(pal['candle']),
+        QColor(pal['pine']),
+        QColor(pal.get('ice', pal['snow'])),
+    ]
+
+
+def draw_skin_svg(
+    painter: QPainter,
+    name: str,
+    target: QRectF,
+    *,
+    angle_deg: float = 0.0,
+    mirror_x: bool = False,
+    opacity: float = 1.0,
+) -> bool:
+    """Render a multi-color skin SVG preserving aspect ratio inside target, or return False."""
+    if target.width() <= 0 or target.height() <= 0:
+        return False
+    pal = theme()
+    svg_path = skin_icon_path(name, mode=theme_name(), skin=pal.get('decor') or None, fallback=False)
+    if svg_path is None:
+        return False
+    renderer = _cached_svg_renderer(str(svg_path))
+    if not renderer.isValid():
+        return False
+
+    default_size = renderer.defaultSize()
+    if default_size.isValid() and default_size.width() > 0 and default_size.height() > 0:
+        aspect = default_size.width() / float(default_size.height())
+        if target.width() / target.height() > aspect:
+            draw_h = target.height()
+            draw_w = draw_h * aspect
+        else:
+            draw_w = target.width()
+            draw_h = draw_w / aspect
+    else:
+        draw_w, draw_h = target.width(), target.height()
+
+    cx, cy = target.center().x(), target.center().y()
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    if opacity < 0.999:
+        painter.setOpacity(painter.opacity() * max(0.0, min(1.0, float(opacity))))
+    painter.translate(cx, cy)
+    if mirror_x:
+        painter.scale(-1.0, 1.0)
+    if abs(angle_deg) > 0.01:
+        painter.rotate(float(angle_deg))
+    renderer.render(painter, QRectF(-draw_w * 0.5, -draw_h * 0.5, draw_w, draw_h))
+    painter.restore()
+    return True
+
+
+def draw_santa_hat(
+    painter: QPainter,
+    target: QRectF,
+    *,
+    angle_deg: float = 0.0,
+    mirror_x: bool = False,
+    opacity: float = 1.0,
+) -> None:
+    """Draw a festive Santa hat via skin SVG or token-colored QPainter fallback."""
+    if target.width() <= 0 or target.height() <= 0:
+        return
+    if draw_skin_svg(painter, 'santa-hat', target, angle_deg=angle_deg, mirror_x=mirror_x, opacity=opacity):
+        return
+
+    pal = theme()
+    size = min(target.width(), target.height())
+    cx, cy = target.center().x(), target.center().y()
+    accent = QColor(pal['accent'])
+    fur = QColor(pal['accentInk'])
+    outline = QColor(pal['ink'])
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    if opacity < 0.999:
+        painter.setOpacity(painter.opacity() * max(0.0, min(1.0, float(opacity))))
+    painter.translate(cx, cy)
+    if mirror_x:
+        painter.scale(-1.0, 1.0)
+    if abs(angle_deg) > 0.01:
+        painter.rotate(float(angle_deg))
+
+    stroke_w = max(0.9, size * 0.07)
+    hat = QPainterPath(QPointF(-size * 0.34, size * 0.16))
+    hat.cubicTo(
+        QPointF(-size * 0.28, -size * 0.24),
+        QPointF(size * 0.02, -size * 0.36),
+        QPointF(size * 0.34, -size * 0.04),
+    )
+    hat.lineTo(QPointF(size * 0.20, size * 0.02))
+    hat.cubicTo(
+        QPointF(size * 0.14, -size * 0.10),
+        QPointF(size * 0.06, -size * 0.08),
+        QPointF(size * 0.18, size * 0.16),
+    )
+    hat.closeSubpath()
+    painter.setPen(QPen(outline, stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(accent)
+    painter.drawPath(hat)
+
+    # White fluffy brim and pom-pom
+    painter.setBrush(fur)
+    painter.drawRoundedRect(
+        QRectF(-size * 0.38, size * 0.12, size * 0.62, size * 0.20),
+        size * 0.10,
+        size * 0.10,
+    )
+    painter.drawEllipse(QPointF(size * 0.34, size * 0.04), size * 0.11, size * 0.11)
+    painter.restore()
+
+
+def draw_snowflake_mark(
+    painter: QPainter,
+    center: QPointF,
+    radius: float,
+    color: QColor,
+    *,
+    angle_rad: float = 0.0,
+) -> None:
+    """Paint a crisp 6-point vector snowflake crystal centered at center."""
+    if radius <= 0.5:
+        return
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    pen = QPen(color, max(0.9, radius * 0.24), Qt.SolidLine, Qt.RoundCap)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    cx, cy = center.x(), center.y()
+    branch_start = radius * 0.54
+    branch_len = radius * 0.34
+    for arm in range(3):
+        theta = angle_rad + arm * (math.pi / 3.0)
+        dx = math.cos(theta) * radius
+        dy = math.sin(theta) * radius
+        painter.drawLine(QPointF(cx - dx, cy - dy), QPointF(cx + dx, cy + dy))
+        if radius >= 2.8:
+            for sign in (-1.0, 1.0):
+                bx = cx + math.cos(theta) * branch_start * sign
+                by = cy + math.sin(theta) * branch_start * sign
+                for delta in (-0.65, 0.65):
+                    tip = theta + delta
+                    painter.drawLine(
+                        QPointF(bx, by),
+                        QPointF(bx + math.cos(tip) * branch_len * sign, by + math.sin(tip) * branch_len * sign),
+                    )
+    painter.restore()
+
+
+def draw_christmas_tree_mini(
+    painter: QPainter,
+    target: QRectF,
+    *,
+    palette: dict | None = None,
+    opacity: float = 1.0,
+) -> None:
+    """Paint a miniature Christmas tree via tree.svg or crisp token-colored fallback."""
+    if target.width() <= 0 or target.height() <= 0:
+        return
+    if draw_skin_svg(painter, 'tree', target, opacity=opacity):
+        return
+    pal = theme() if palette is None else palette
+    pine = QColor(pal['pine'])
+    candle = QColor(pal['candle'])
+    outline = QColor(pal['ink'])
+    bulbs = _skin_bulb_colors(pal)
+
+    cx = target.center().x()
+    top = target.top()
+    w = target.width()
+    h = target.height()
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    if opacity < 0.999:
+        painter.setOpacity(painter.opacity() * max(0.0, min(1.0, float(opacity))))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(candle)
+    painter.drawRoundedRect(QRectF(cx - w * 0.08, top + h * 0.80, w * 0.16, h * 0.18), 1.0, 1.0)
+
+    tree = QPolygonF([
+        QPointF(cx, top + h * 0.16),
+        QPointF(cx + w * 0.24, top + h * 0.44),
+        QPointF(cx + w * 0.13, top + h * 0.44),
+        QPointF(cx + w * 0.34, top + h * 0.64),
+        QPointF(cx + w * 0.20, top + h * 0.64),
+        QPointF(cx + w * 0.42, top + h * 0.84),
+        QPointF(cx - w * 0.42, top + h * 0.84),
+        QPointF(cx - w * 0.20, top + h * 0.64),
+        QPointF(cx - w * 0.34, top + h * 0.64),
+        QPointF(cx - w * 0.13, top + h * 0.44),
+        QPointF(cx - w * 0.24, top + h * 0.44),
+    ])
+    painter.setPen(QPen(outline, max(0.85, w * 0.04), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(pine)
+    painter.drawPolygon(tree)
+
+    painter.setPen(Qt.NoPen)
+    dot_r = max(1.1, w * 0.05)
+    for idx, (ox, oy) in enumerate(((-0.08, 0.48), (0.12, 0.62), (-0.14, 0.74), (0.06, 0.75))):
+        painter.setBrush(bulbs[idx % len(bulbs)])
+        painter.drawEllipse(QPointF(cx + w * ox, top + h * oy), dot_r, dot_r)
+    painter.setBrush(candle)
+    painter.drawEllipse(QPointF(cx, top + h * 0.12), max(1.4, w * 0.07), max(1.4, w * 0.07))
+    painter.restore()
+
+
+def draw_gift_box_mini(
+    painter: QPainter,
+    target: QRectF,
+    *,
+    palette: dict | None = None,
+) -> None:
+    """Paint a wrapped crimson gift box with candle-gold ribbon and bow."""
+    if target.width() <= 4 or target.height() <= 4:
+        return
+    pal = theme() if palette is None else palette
+    accent = QColor(pal['accent'])
+    candle = QColor(pal['candle'])
+    outline = QColor(pal['ink'])
+    highlight = QColor(pal['accentInk'])
+
+    x, y, w, h = target.x(), target.y(), target.width(), target.height()
+    lid_h = max(3.0, h * 0.26)
+    body_rect = QRectF(x + w * 0.08, y + h * 0.30, w * 0.84, h * 0.68)
+    lid_rect = QRectF(x + w * 0.03, y + h * 0.20, w * 0.94, lid_h)
+    ribbon_w = max(2.2, w * 0.18)
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    stroke = QPen(outline, max(0.9, min(w, h) * 0.06), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+
+    painter.setPen(stroke)
+    painter.setBrush(accent)
+    painter.drawRoundedRect(body_rect, 2.0, 2.0)
+
+    # Vertical & horizontal gold satin ribbon bands
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(candle)
+    painter.drawRect(QRectF(body_rect.center().x() - ribbon_w * 0.5, body_rect.top(), ribbon_w, body_rect.height()))
+    painter.drawRect(QRectF(body_rect.left(), body_rect.center().y() - ribbon_w * 0.38, body_rect.width(), ribbon_w * 0.76))
+
+    # Box lid
+    painter.setPen(stroke)
+    painter.setBrush(accent)
+    painter.drawRoundedRect(lid_rect, 1.8, 1.8)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(candle)
+    painter.drawRect(QRectF(lid_rect.center().x() - ribbon_w * 0.5, lid_rect.top(), ribbon_w, lid_rect.height()))
+
+    # Gold ribbon bow loops atop lid
+    cx = lid_rect.center().x()
+    by = lid_rect.top()
+    painter.setPen(QPen(candle, max(1.3, w * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(Qt.NoBrush)
+    for sign in (-1.0, 1.0):
+        loop = QPainterPath(QPointF(cx, by))
+        loop.cubicTo(
+            QPointF(cx + sign * w * 0.14, by - h * 0.24),
+            QPointF(cx + sign * w * 0.34, by - h * 0.14),
+            QPointF(cx + sign * w * 0.05, by),
+        )
+        painter.drawPath(loop)
+    glint = QColor(highlight)
+    glint.setAlpha(155)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(glint)
+    painter.drawEllipse(QPointF(cx, by - 0.5), max(1.0, w * 0.06), max(1.0, w * 0.06))
+    painter.restore()
+
+
+def draw_sidebar_festive_vignette(
+    painter: QPainter,
+    rect: QRectF,
+    *,
+    palette: dict | None = None,
+) -> None:
+    """Paint a cozy miniature Christmas snowdrift scene inside empty sidebar footer space."""
+    if rect.width() < 120 or rect.height() < 70:
+        return
+    pal = theme() if palette is None else palette
+    dark = theme_name() == 'dark'
+    snow = QColor(pal['snow'])
+    ice = QColor(pal.get('ice', pal['snow']))
+    paper = QColor(pal['paper'])
+    candle = QColor(pal['candle'])
+
+    x0 = rect.left() + 4.0
+    w = rect.width() - 8.0
+    bottom = rect.bottom() - 2.0
+    scene_h = min(78.0, rect.height() - 4.0)
+    top = bottom - scene_h
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(x0, top, w, scene_h + 2.0), 10.0, 10.0)
+    painter.setClipPath(clip)
+
+    # Soft ambient candle moon glow behind the trees (fades out cleanly before clip edge)
+    glow_center = QPointF(x0 + w * 0.34, top + scene_h * 0.48)
+    glow_rx = min(w * 0.34, scene_h * 0.62)
+    glow_ry = scene_h * 0.42
+    glow = QRadialGradient(glow_center, glow_ry)
+    g0 = QColor(candle)
+    g0.setAlpha(44 if dark else 26)
+    g_mid = QColor(candle)
+    g_mid.setAlpha(12 if dark else 7)
+    g1 = QColor(candle)
+    g1.setAlpha(0)
+    glow.setColorAt(0.0, g0)
+    glow.setColorAt(0.65, g_mid)
+    glow.setColorAt(1.0, g1)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(glow)
+    painter.drawEllipse(glow_center, glow_rx, glow_ry)
+
+    # Back undulating snowdrift hill
+    back_hill = QPainterPath(QPointF(x0 - 2.0, bottom + 2.0))
+    back_hill.lineTo(QPointF(x0 - 2.0, bottom - scene_h * 0.30))
+    back_hill.cubicTo(
+        QPointF(x0 + w * 0.28, bottom - scene_h * 0.50),
+        QPointF(x0 + w * 0.62, bottom - scene_h * 0.22),
+        QPointF(x0 + w + 2.0, bottom - scene_h * 0.38),
+    )
+    back_hill.lineTo(QPointF(x0 + w + 2.0, bottom + 2.0))
+    back_hill.closeSubpath()
+    back_c = QColor(ice if dark else snow)
+    back_c.setAlpha(42 if dark else 95)
+    painter.setBrush(back_c)
+    painter.drawPath(back_hill)
+
+    # Front foreground snowdrift hill
+    front_hill = QPainterPath(QPointF(x0 - 2.0, bottom + 2.0))
+    front_hill.lineTo(QPointF(x0 - 2.0, bottom - scene_h * 0.20))
+    front_hill.cubicTo(
+        QPointF(x0 + w * 0.34, bottom - scene_h * 0.10),
+        QPointF(x0 + w * 0.66, bottom - scene_h * 0.34),
+        QPointF(x0 + w + 2.0, bottom - scene_h * 0.18),
+    )
+    front_hill.lineTo(QPointF(x0 + w + 2.0, bottom + 2.0))
+    front_hill.closeSubpath()
+    front_c = QColor(snow if dark else paper)
+    front_c.setAlpha(34 if dark else 225)
+    ridge_c = QColor(ice if dark else snow)
+    ridge_c.setAlpha(115 if dark else 175)
+    painter.setPen(QPen(ridge_c, 1.15))
+    painter.setBrush(front_c)
+    painter.drawPath(front_hill)
+
+    # Two cozy Christmas trees nestled on the left-center hill
+    big_tree_size = min(38.0, scene_h * 0.56)
+    small_tree_size = big_tree_size * 0.72
+    draw_christmas_tree_mini(
+        painter,
+        QRectF(x0 + w * 0.10, bottom - scene_h * 0.18 - big_tree_size, big_tree_size, big_tree_size),
+        palette=pal,
+    )
+    draw_christmas_tree_mini(
+        painter,
+        QRectF(x0 + w * 0.10 + big_tree_size * 0.72, bottom - scene_h * 0.16 - small_tree_size, small_tree_size, small_tree_size),
+        palette=pal,
+    )
+
+    # Wrapped crimson gift box with gold ribbon on the right drift
+    gift_w = min(20.0, scene_h * 0.28)
+    gift_h = gift_w * 0.90
+    gift_x = x0 + w * 0.64
+    gift_y = bottom - scene_h * 0.16 - gift_h
+    draw_gift_box_mini(painter, QRectF(gift_x, gift_y, gift_w, gift_h), palette=pal)
+
+    # Perched mini Santa hat resting jauntily beside the gift box / hill
+    hat_size = min(19.0, scene_h * 0.27)
+    draw_santa_hat(
+        painter,
+        QRectF(gift_x + gift_w * 0.56, gift_y - hat_size * 0.42, hat_size, hat_size),
+        angle_deg=14.0,
+    )
+
+    # 3 crisp floating vector snowflakes in the winter sky
+    flake_c = QColor(snow if dark else ice)
+    flake_c.setAlpha(190 if dark else 175)
+    for fx, fy, fr in (
+        (0.08, 0.22, 3.6),
+        (0.54, 0.18, 4.2),
+        (0.88, 0.28, 3.2),
+    ):
+        draw_snowflake_mark(painter, QPointF(x0 + w * fx, top + scene_h * fy), fr, flake_c)
+
+    # Tiny warm candle sparkle dot
+    spark_c = QColor(candle)
+    spark_c.setAlpha(190 if dark else 155)
+    painter.setPen(QPen(spark_c, 1.0, Qt.SolidLine, Qt.RoundCap))
+    sx, sy = x0 + w * 0.72, top + scene_h * 0.22
+    painter.drawLine(QPointF(sx - 2.4, sy), QPointF(sx + 2.4, sy))
+    painter.drawLine(QPointF(sx, sy - 2.4), QPointF(sx, sy + 2.4))
+    painter.restore()
+
+
+class FestiveBadgeIcon(QWidget):
+    """Mouse-transparent SVG festive badge icon (e.g. Santa hat beside topbar status)."""
+
+    def __init__(
+        self,
+        icon_name: str = 'santa-hat',
+        *,
+        size: int = 18,
+        angle_deg: float = -10.0,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._icon_name = icon_name
+        self._angle_deg = float(angle_deg)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedSize(size, size)
+
+    def paintEvent(self, event) -> None:
+        if theme().get('decor') != 'christmas' or decor_suppressed(self):
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        target = QRectF(1.0, 1.0, max(1.0, self.width() - 2.0), max(1.0, self.height() - 2.0))
+        if self._icon_name == 'santa-hat':
+            draw_santa_hat(p, target, angle_deg=self._angle_deg)
+        else:
+            draw_skin_svg(p, self._icon_name, target, angle_deg=self._angle_deg)
+        p.end()
+
+
+class FestiveListOverlay(QWidget):
+    """Mouse-transparent Christmas overlay for sidebar QListWidgets.
+
+    Paints a perched Santa hat on the selected item card and a cozy miniature
+    holiday vignette in the lower empty space whenever >= 72px vertical room exists.
+    """
+
+    MIN_VIGNETTE_SPACE = 72
+
+    def __init__(self, lst: QListWidget, *, hat_corner: str = 'top-left') -> None:
+        vp = lst.viewport()
+        super().__init__(vp)
+        self._list = lst
+        self._vp = vp
+        self._hat_corner = hat_corner
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setGeometry(vp.rect())
+        vp.installEventFilter(self)
+
+        lst.currentRowChanged.connect(self._schedule_refresh)
+        lst.itemSelectionChanged.connect(self._schedule_refresh)
+        if lst.verticalScrollBar() is not None:
+            lst.verticalScrollBar().valueChanged.connect(self._schedule_refresh)
+        model = lst.model()
+        if model is not None:
+            model.rowsInserted.connect(self._schedule_refresh)
+            model.rowsRemoved.connect(self._schedule_refresh)
+            model.modelReset.connect(self._schedule_refresh)
+            model.layoutChanged.connect(self._schedule_refresh)
+        theme_changed.changed.connect(self._schedule_refresh)
+        self.show()
+        self.raise_()
+
+    def _schedule_refresh(self, *_args) -> None:
+        if not isValid(self) or not isValid(self._vp):
+            return
+        if self.geometry() != self._vp.rect():
+            self.setGeometry(self._vp.rect())
+        self.raise_()
+        self.update()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._vp and isValid(self) and isValid(self._vp):
+            if event.type() in (QEvent.Resize, QEvent.Show, QEvent.LayoutRequest):
+                self.setGeometry(self._vp.rect())
+                self.raise_()
+                self.update()
+        return super().eventFilter(watched, event)
+
+    def vignette_rect(self) -> QRectF | None:
+        """Return the footer vignette rect when >= MIN_VIGNETTE_SPACE vertical empty space exists."""
+        if not isValid(self._list) or self.width() < 120:
+            return None
+        content_bottom = 0
+        for idx in range(self._list.count()):
+            item = self._list.item(idx)
+            if item is None or item.isHidden():
+                continue
+            r = self._list.visualItemRect(item)
+            if r.isValid() and not r.isEmpty():
+                content_bottom = max(content_bottom, r.bottom() + 1)
+        empty_top = content_bottom + 6 if content_bottom > 0 else 0
+        empty_h = self.height() - empty_top
+        if empty_h < self.MIN_VIGNETTE_SPACE:
+            return None
+        vignette_h = min(84.0, float(empty_h))
+        return QRectF(0.0, float(self.height()) - vignette_h, float(self.width()), vignette_h)
+
+    def selected_hat_rect(self) -> QRectF | None:
+        """Return the perched Santa hat rect on the active selected item, or None."""
+        if not isValid(self._list):
+            return None
+        item = self._list.currentItem()
+        if item is None or not item.isSelected():
+            selected = self._list.selectedItems()
+            item = selected[-1] if selected else None
+        if item is None:
+            return None
+        r = QRectF(self._list.visualItemRect(item))
+        if not r.isValid() or r.isEmpty() or not r.intersects(QRectF(self.rect())):
+            return None
+        hat_size = 15.0 if self._hat_corner == 'top-left' else 16.0
+        if self._hat_corner == 'top-right':
+            return QRectF(r.right() - hat_size - 4.0, r.top() + 2.0, hat_size, hat_size)
+        return QRectF(r.left() + 6.0, r.top() + 2.0, hat_size, hat_size)
+
+    def paintEvent(self, event) -> None:
+        if theme().get('decor') != 'christmas' or decor_suppressed(self):
+            return
+        if not isValid(self._list):
+            return
+        pal = theme()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+
+        # 1. Cozy lower holiday vignette when ample empty space exists
+        v_rect = self.vignette_rect()
+        if v_rect is not None:
+            draw_sidebar_festive_vignette(p, v_rect, palette=pal)
+
+        # 2. Perched Santa hat on the selected item card
+        hat_rect = self.selected_hat_rect()
+        if hat_rect is not None:
+            angle = 12.0 if self._hat_corner == 'top-right' else -12.0
+            draw_santa_hat(p, hat_rect, angle_deg=angle)
+        p.end()
+
+
+def attach_festive_list_overlay(lst: QListWidget, *, hat_corner: str = 'top-left') -> FestiveListOverlay:
+    """Attach (or return existing) FestiveListOverlay on a sidebar QListWidget."""
+    existing = getattr(lst, '_festive_list_overlay', None)
+    if existing is not None and isValid(existing):
+        return existing
+    overlay = FestiveListOverlay(lst, hat_corner=hat_corner)
+    lst._festive_list_overlay = overlay
+    return overlay
 
 
 def _supports_snow_profile() -> bool:
@@ -229,11 +789,31 @@ def label(parent, text, size, *, weight=QFont.Bold):
     return result
 
 
+_HEADING_COMPANION_ICONS = ('santa-hat', 'bauble-bubble', 'star', 'snowflake')
+
+
+def _heading_companion_icon(title: str) -> str:
+    """Deterministically pick a playful Christmas mini-icon for a PanelHeading title."""
+    text = str(title or '').strip()
+    lower = text.lower()
+    if any(tok in lower for tok in ('队列', 'queue', 'キュー')):
+        return 'santa-hat'
+    if any(tok in lower for tok in ('结果', '预览', 'preview', 'result', '結果', 'プレビュー')):
+        return 'bauble-bubble'
+    if any(tok in lower for tok in ('日志', 'log', 'ログ')):
+        return 'snowflake'
+    if any(tok in lower for tok in ('页面', '文本', '气泡', '文字', 'page', 'text', 'ページ')):
+        return 'star'
+    checksum = sum((idx + 1) * ord(ch) for idx, ch in enumerate(text))
+    return _HEADING_COMPANION_ICONS[checksum % len(_HEADING_COMPANION_ICONS)]
+
+
 class PanelHeading(QWidget):
     """Open editorial heading; hierarchy comes from type and breathing room."""
     def __init__(self, number, title, parent=None, *, sidebar=False):
         super().__init__(parent)
         self.sidebar = sidebar
+        self._raw_title = str(title or '')
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(36 if sidebar else 32)
@@ -245,6 +825,10 @@ class PanelHeading(QWidget):
         self._title = label(self, title, 18 if sidebar else 17, weight=QFont.Bold)
         self._title.setFont(ui_font(18 if sidebar else 17, QFont.Bold))
         self.setAccessibleName(f'{number} {title}'.strip())
+
+    def festive_companion_icon(self) -> str:
+        """Return the deterministic Christmas companion icon name for this section."""
+        return _heading_companion_icon(self._raw_title or self._title.text())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -260,21 +844,46 @@ class PanelHeading(QWidget):
         pal = theme()
         compact = self.window().width() < COMPACT_BREAKPOINT
         if pal.get('decor') == 'christmas' and not decor_suppressed(self):
-            holly_size = 18.0
+            holly_size = 20.0 if self.sidebar else 19.0
             holly_x = float(self._title.x() + self._title.width() + 4)
             holly_y = (h - holly_size) / 2.0
             strip_start = holly_x
             if holly_x + holly_size <= w - 2:
                 draw_holly_sprig(p, QRectF(holly_x, holly_y, holly_size, holly_size))
-                strip_start = holly_x + holly_size + 6.0
+                strip_start = holly_x + holly_size + 4.0
+
+                comp_name = self.festive_companion_icon()
+                comp_size = 16.0
+                comp_x = strip_start
+                comp_y = (h - comp_size) / 2.0
+                if comp_x + comp_size <= w - 4:
+                    comp_rect = QRectF(comp_x, comp_y, comp_size, comp_size)
+                    if comp_name == 'santa-hat':
+                        draw_santa_hat(p, comp_rect, angle_deg=-10.0)
+                    elif not draw_skin_svg(p, comp_name, comp_rect):
+                        if comp_name == 'snowflake':
+                            draw_snowflake_mark(
+                                p,
+                                comp_rect.center(),
+                                comp_size * 0.36,
+                                QColor(pal.get('ice', pal['snow'])),
+                            )
+                        else:
+                            p.setPen(Qt.NoPen)
+                            p.setBrush(QColor(pal['candle']))
+                            p.drawEllipse(comp_rect.center(), comp_size * 0.28, comp_size * 0.28)
+                    strip_start = comp_x + comp_size + 6.0
+                else:
+                    strip_start = holly_x + holly_size + 6.0
+
             tone_width = min(72 if self.sidebar else 120, max(0, int(w - strip_start - 6)))
-            if tone_width > 24:
+            if tone_width > 20:
                 draw_snow_halftone(
                     p,
                     QRectF(w - tone_width, 0, tone_width, h - 2),
                     compact=compact,
                     direction='right',
-                    opacity=0.85 if theme_name() == 'light' else 0.75,
+                    opacity=0.90 if theme_name() == 'light' else 0.80,
                 )
         else:
             end = min(w, self._title.x() + self._title.width() + 10)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import pi, sin
+from math import cos, pi, radians, sin
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 from ..i18n import tr, ui_language
 from . import theme as _theme_mod
+from .manga_components import draw_santa_hat
 from .motion import reduced_motion
 from .theme import color, theme, theme_changed, theme_name, ui_font
 
@@ -862,6 +863,30 @@ class StepPanel(QWidget):
             painter.setBrush(Qt.NoBrush)
             painter.drawPath(path)
 
+            # Twine subtle evergreen pine-needle accents along active/idle string wires.
+            if not skipped:
+                total_len = path.length()
+                end_margin = 5.5 if arrow_at is not None else 2.5
+                if total_len > end_margin + 3.5:
+                    pine_c = QColor(pal['pine'])
+                    pine_c.setAlpha(220 if energized else 145)
+                    needle_len = 3.5 if energized else 2.8
+                    painter.setPen(QPen(pine_c, 1.15, Qt.SolidLine, Qt.RoundCap))
+                    step = 5.6
+                    dist = 3.2
+                    while dist <= total_len - end_margin:
+                        pct = path.percentAtLength(dist)
+                        pt = path.pointAtPercent(pct)
+                        # Qt angleAtPercent is CCW from +X; negate for screen Y-down coords.
+                        tangent = -radians(path.angleAtPercent(pct))
+                        for delta in (-0.68, 0.68):
+                            ang = tangent + pi + delta
+                            painter.drawLine(
+                                pt,
+                                QPointF(pt.x() + cos(ang) * needle_len, pt.y() + sin(ang) * needle_len),
+                            )
+                        dist += step
+
             if arrow_at is not None:
                 arrow_color = QColor(wire)
                 if not energized and not skipped:
@@ -1405,6 +1430,13 @@ class StepPanel(QWidget):
             painter.setPen(QColor(pal['ink']))
             painter.drawText(b_rect, Qt.AlignCenter, badge_text)
 
+        # Crown the active running node with a miniature Santa hat perched on top-left.
+        if is_running:
+            hat_size = 10.5 if self._compact else (12.0 if rect.top() < 30.0 else 13.5)
+            hat_y = max(1.5, rect.top() - hat_size * 0.44)
+            hat_rect = QRectF(rect.left() - 1.5, hat_y, hat_size, hat_size)
+            draw_santa_hat(painter, hat_rect, angle_deg=-14.0)
+
     def _draw_christmas_bulb(
         self,
         painter: QPainter,
@@ -1422,13 +1454,32 @@ class StepPanel(QWidget):
             painter.drawEllipse(center, r * 0.84, r * 0.84)
             return
 
-        # Miniature bulb cap / socket on top of the bulb body.
-        cap_w = max(3.0, r * 0.86)
-        cap_h = max(1.8, r * 0.42)
-        cap_rect = QRectF(center.x() - cap_w * 0.5, center.y() - r * 1.12, cap_w, cap_h)
-        bulb_center = QPointF(center.x(), center.y() + r * 0.12)
-        rx = r * 0.86
-        ry = r * 0.94
+        # Miniature golden brass socket cap on top of the bulb body.
+        cap_w = max(3.4, r * 0.92)
+        cap_h = max(2.1, r * 0.46)
+        cap_rect = QRectF(center.x() - cap_w * 0.5, center.y() - r * 1.18, cap_w, cap_h)
+        bulb_center = QPointF(center.x(), center.y() + r * 0.14)
+        rx = r * 0.94
+        ry = r * 1.04
+        brass = QColor(pal['candle'])
+        brass_rim = QColor(pal['ruleStrong'])
+        brass_rim.setAlpha(150)
+
+        def _paint_brass_socket(*, muted: bool = False) -> None:
+            sock = QColor(brass)
+            if muted:
+                sock.setAlpha(135 if is_dark else 115)
+            painter.setPen(QPen(brass_rim, 0.7))
+            painter.setBrush(sock)
+            painter.drawRoundedRect(cap_rect, 1.0, 1.0)
+            if not muted:
+                hi = QColor(pal['accentInk'])
+                hi.setAlpha(140)
+                painter.setPen(QPen(hi, 0.75, Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(
+                    QPointF(cap_rect.left() + 0.8, cap_rect.top() + 0.7),
+                    QPointF(cap_rect.right() - 0.8, cap_rect.top() + 0.7),
+                )
 
         if state == RUNNING:
             candle = QColor(pal['candle'])
@@ -1437,12 +1488,12 @@ class StepPanel(QWidget):
                 phase = 0.5 + 0.5 * sin(2 * pi * ms / _XMAS_BREATHE_MS)
             else:
                 phase = 0.72
-            halo_r = r * (1.85 + 0.60 * phase)
+            halo_r = r * (2.08 + 0.65 * phase)
             grad = QRadialGradient(bulb_center, halo_r)
             inner = QColor(candle)
-            inner.setAlphaF((0.42 if is_dark else 0.30) + 0.24 * phase)
+            inner.setAlphaF((0.48 if is_dark else 0.36) + 0.24 * phase)
             mid = QColor(candle)
-            mid.setAlphaF((0.16 if is_dark else 0.10) + 0.12 * phase)
+            mid.setAlphaF((0.18 if is_dark else 0.12) + 0.12 * phase)
             edge = QColor(candle)
             edge.setAlpha(0)
             grad.setColorAt(0.0, inner)
@@ -1452,14 +1503,14 @@ class StepPanel(QWidget):
             painter.setBrush(grad)
             painter.drawEllipse(bulb_center, halo_r, halo_r)
 
-            painter.setBrush(QColor(pal['ruleStrong']))
-            painter.drawRoundedRect(cap_rect, 1.0, 1.0)
+            _paint_brass_socket()
+            painter.setPen(Qt.NoPen)
             painter.setBrush(candle)
             painter.drawEllipse(bulb_center, rx, ry)
             glint = QColor(pal['accentInk'])
-            glint.setAlphaF(0.72)
+            glint.setAlphaF(0.82)
             painter.setBrush(glint)
-            painter.drawEllipse(QPointF(bulb_center.x() - rx * 0.28, bulb_center.y() - ry * 0.24), r * 0.24, r * 0.24)
+            painter.drawEllipse(QPointF(bulb_center.x() - rx * 0.28, bulb_center.y() - ry * 0.25), r * 0.27, r * 0.27)
         elif state in (DONE, READY):
             bulb_c = _stage_bulb_color(stage, pal)
             bloom_t: float | None = None
@@ -1469,16 +1520,16 @@ class StepPanel(QWidget):
                 if rem > 0:
                     bloom_t = 1.0 - max(0.0, min(1.0, rem / float(_XMAS_BLOOM_MS)))
 
-            base_halo_r = r * (1.95 if state == DONE else 1.55)
+            base_halo_r = r * (2.28 if state == DONE else 1.72)
             halo_r = base_halo_r + (r * 1.25 * sin(pi * bloom_t) if bloom_t is not None else 0.0)
             grad = QRadialGradient(bulb_center, halo_r)
-            peak_alpha = (0.44 if is_dark else 0.30) if state == DONE else (0.28 if is_dark else 0.20)
+            peak_alpha = (0.56 if is_dark else 0.38) if state == DONE else (0.32 if is_dark else 0.22)
             if bloom_t is not None:
-                peak_alpha = min(0.78, peak_alpha + 0.34 * (1.0 - bloom_t))
+                peak_alpha = min(0.82, peak_alpha + 0.30 * (1.0 - bloom_t))
             inner = QColor(bulb_c)
             inner.setAlphaF(peak_alpha)
             mid = QColor(bulb_c)
-            mid.setAlphaF(peak_alpha * 0.35)
+            mid.setAlphaF(peak_alpha * 0.38)
             edge = QColor(bulb_c)
             edge.setAlpha(0)
             grad.setColorAt(0.0, inner)
@@ -1496,19 +1547,33 @@ class StepPanel(QWidget):
                 bloom_r = r * (1.05 + 1.35 * bloom_t)
                 painter.drawEllipse(bulb_center, bloom_r, bloom_r)
 
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(pal['ruleStrong']))
-            painter.drawRoundedRect(cap_rect, 1.0, 1.0)
+            _paint_brass_socket()
             rim = QColor(pal['pine'] if state == READY else pal['ruleStrong'])
             rim.setAlphaF(0.9 if state == READY else 0.42)
             painter.setPen(QPen(rim, 1.1 if state == READY else 0.85))
             painter.setBrush(bulb_c)
             painter.drawEllipse(bulb_center, rx, ry)
             glint = QColor(pal['accentInk'])
-            glint.setAlphaF(0.68)
+            glint.setAlphaF(0.80)
             painter.setPen(Qt.NoPen)
             painter.setBrush(glint)
-            painter.drawEllipse(QPointF(bulb_center.x() - rx * 0.28, bulb_center.y() - ry * 0.24), r * 0.22, r * 0.22)
+            painter.drawEllipse(QPointF(bulb_center.x() - rx * 0.28, bulb_center.y() - ry * 0.25), r * 0.25, r * 0.25)
+
+            # Tiny 4-point gold sparkle tick on completed bulbs.
+            if state == DONE:
+                sx = bulb_center.x() + rx * 0.90
+                sy = bulb_center.y() - ry * 0.82
+                arm = 2.0 if self._compact else 2.5
+                spark_c = QColor(pal['candle'])
+                spark_c.setAlpha(235 if is_dark else 210)
+                painter.setPen(QPen(spark_c, 1.1, Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(QPointF(sx - arm, sy), QPointF(sx + arm, sy))
+                painter.drawLine(QPointF(sx, sy - arm), QPointF(sx, sy + arm))
+                dot_c = QColor(pal['accentInk'])
+                dot_c.setAlpha(210)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(dot_c)
+                painter.drawEllipse(QPointF(sx, sy), 0.75, 0.75)
         elif state in (SKIPPED, CANCELLED):
             dash_c = QColor(pal['secondary'] if state == SKIPPED else pal['disabled'])
             painter.setPen(Qt.NoPen)
@@ -1523,10 +1588,8 @@ class StepPanel(QWidget):
                 QPointF(bulb_center.x() + rx * 0.52, bulb_center.y()),
             )
         else:
-            # Pending/waiting: dim bulb socket (muted fill, ruleStrong outline).
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(pal['ruleStrong']))
-            painter.drawRoundedRect(cap_rect, 1.0, 1.0)
+            # Pending/waiting: dim bulb with muted brass socket.
+            _paint_brass_socket(muted=True)
             painter.setPen(QPen(QColor(pal['ruleStrong']), 1.2))
             painter.setBrush(QColor(pal['muted']))
             painter.drawEllipse(bulb_center, rx, ry)

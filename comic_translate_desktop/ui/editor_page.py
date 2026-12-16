@@ -29,7 +29,7 @@ from .color_wheel import choose_wheel_color
 from .strip_preview import StripPreview
 from .thumbnail_loader import ThumbnailLoader
 from .theme import color, set_themed_icon, theme, theme_changed, ui_font
-from .manga_components import PanelHeading
+from .manga_components import PanelHeading, attach_festive_list_overlay
 from .motion import (
     STANDARD,
     fade_in,
@@ -657,6 +657,7 @@ class EditorPage(QWidget):
         self.page_list.currentItemChanged.connect(self._select_page)
         self.page_list.itemSelectionChanged.connect(self._update_repair_controls)
         install_list_motion(self.page_list)
+        self._page_list_festive = attach_festive_list_overlay(self.page_list, hat_corner='top-right')
         left.addWidget(self.page_list, 1)
         sidebar_footer = QFrame()
         sidebar_footer.setObjectName('sidebarFooter')
