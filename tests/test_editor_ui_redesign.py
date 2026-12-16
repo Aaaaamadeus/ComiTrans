@@ -16,6 +16,7 @@ from comic_translate_desktop.i18n import install_qt_language, set_ui_language
 from comic_translate_desktop.ui.editor_page import EditorPage
 from comic_translate_desktop.ui.main_window import MainWindow
 from comic_translate_desktop.ui.text_editor_dialog import TextEditorDialog
+from tests.qt_utils import destroy_widget
 
 
 def _write_sample_editor_page(base: Path, name: str = 'page_01') -> Path:
@@ -77,7 +78,7 @@ class EditorUiRedesignTests(unittest.TestCase):
             window = MainWindow()
         def _cleanup():
             window.editor_page._dirty = False
-            window.close()
+            destroy_widget(window)
             self.app.processEvents()
         self.addCleanup(_cleanup)
         window.resize(width, height)

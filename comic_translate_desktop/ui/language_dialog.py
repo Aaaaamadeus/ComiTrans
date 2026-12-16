@@ -4,11 +4,25 @@ from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QRadioButton, QVBoxLayout,
 )
+from shiboken6 import isValid
 
 from ..i18n import UI_LANGUAGES, normalize_ui_language, tr
 from .halftone import draw_tone
-from .theme import brand_font, color, refresh_style, ui_font
+from .manga_components import draw_snow_halftone
+from .theme import brand_font, connect_theme_changed, refresh_style, theme, ui_font
 from .window_chrome import apply_window_chrome
+
+
+def _create_garland_strip(parent):
+    """Lazily construct festive GarlandStrip when the festive module is available."""
+    try:
+        from .festive import GarlandStrip
+    except ImportError:
+        return None
+    strip = GarlandStrip(parent)
+    strip.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+    strip.setFocusPolicy(Qt.NoFocus)
+    return strip
 
 
 _HEADINGS = {
@@ -68,6 +82,8 @@ class InterfaceLanguageDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 24)
         layout.setSpacing(14)
+        self._layout = layout
+        self._garland = None
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
@@ -132,16 +148,46 @@ class InterfaceLanguageDialog(QDialog):
 
         self._language = current
         self._preview_language()
+        self._sync_festive_header()
+        connect_theme_changed(self, self._on_theme_changed)
+
+    def _sync_festive_header(self):
+        if theme().get('decor') == 'christmas':
+            if self._garland is None:
+                strip = _create_garland_strip(self)
+                if strip is not None:
+                    self._garland = strip
+                    self._layout.insertWidget(1, strip)
+            if self._garland is not None:
+                self._garland.show()
+                self._garland.update()
+        elif self._garland is not None:
+            self._garland.hide()
+
+    def _on_theme_changed(self, _mode):
+        if not isValid(self):
+            return
+        self._sync_festive_header()
+        self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor(color('paper')))
+        pal = theme()
+        painter.fillRect(self.rect(), QColor(pal['paper']))
         tone_width = min(160.0, self.width() * 0.32)
         tone_height = 84.0
-        painter.setOpacity(0.24)
-        draw_tone(painter, QRectF(self.width() - tone_width - 12, 10, tone_width, tone_height),
-                  profile='quiet', direction='right')
+        if pal.get('decor') == 'christmas':
+            draw_snow_halftone(
+                painter,
+                QRectF(self.width() - tone_width - 12, 8, tone_width, tone_height),
+                direction='right',
+                opacity=0.75,
+            )
+        else:
+            painter.setOpacity(0.24)
+            draw_tone(painter, QRectF(self.width() - tone_width - 12, 10, tone_width, tone_height),
+                      profile='quiet', direction='right')
         painter.end()
 
     def _set_language(self, code):

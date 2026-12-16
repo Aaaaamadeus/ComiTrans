@@ -5,7 +5,7 @@ import sys
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
-from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl, QSignalBlocker
+from PySide6.QtCore import Qt, QRect, QSize, QSettings, QTimer, QEvent, QPoint, QVariantAnimation, QItemSelectionModel, QUrl, QSignalBlocker, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QColor, QFont, QPainter, QPixmap, QIcon, QImageReader, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton, QScrollArea, QSplitter, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QFileDialog, QMessageBox, QSizePolicy, QTabWidget, QCheckBox, QToolButton, QApplication, QLineEdit, QTextEdit, QAbstractSpinBox, QAbstractButton, QAbstractItemView, QStyledItemDelegate, QStyle)
 from ..config import load_ai_config, MAIN_DIR
@@ -35,8 +35,8 @@ from .color_wheel import choose_wheel_color
 from .strip_preview import StripPreview
 from .thumbnail_loader import ThumbnailLoader
 from shiboken6 import isValid
-from .theme import color, connect_theme_changed, set_themed_icon, ui_font
-from .manga_components import PanelHeading
+from .theme import color, connect_theme_changed, set_themed_icon, theme, ui_font
+from .manga_components import PanelHeading, attach_festive_list_overlay
 from .motion import (
     STANDARD,
     fade_in,
@@ -131,10 +131,14 @@ class _BlockItemDelegate(QStyledItemDelegate):
 
 
 class EditorPage(QWidget):
+    snowfall_pause_requested = Signal(bool)
+    canvas_interaction = Signal()
     FORMAT_PAINTER_SETTINGS_KEY = 'ui/editorFormatPainterFields'
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._snowfall_paused_provider = None
+        self._context_from_canvas = False
         self.config = load_ai_config()
         self.items = []
         self.cleaned_path = self.output_path = None
@@ -668,6 +672,7 @@ class EditorPage(QWidget):
         self.page_list.currentItemChanged.connect(self._select_page)
         self.page_list.itemSelectionChanged.connect(self._update_repair_controls)
         install_list_motion(self.page_list)
+        self._page_list_festive = attach_festive_list_overlay(self.page_list, hat_corner='top-right')
         left.addWidget(self.page_list, 1)
         sidebar_footer = QFrame()
         sidebar_footer.setObjectName('sidebarFooter')
@@ -705,6 +710,8 @@ class EditorPage(QWidget):
         self.preview.region_edit_finished.connect(self.apply_changes)
         self.preview.region_clicked.connect(self._select_block)
         self.preview.region_context_menu.connect(self._show_canvas_bubble_context_menu)
+        self.preview.canvas_context_menu.connect(self._show_canvas_context_menu)
+        self.preview.canvas_interaction.connect(self.canvas_interaction.emit)
         self.preview.bubble_created.connect(self._add_bubble_from_canvas)
         self.preview.text_edit_requested.connect(self._edit_canvas_text)
         self.preview.repair_stroke_finished.connect(self._accept_repair_stroke)
@@ -1661,11 +1668,49 @@ class EditorPage(QWidget):
         if 0 <= self._loaded_row < len(self.items):
             self._show_bubble_context_menu(self.block_list.viewport().mapToGlobal(pos))
 
+    def set_snowfall_paused_provider(self, provider):
+        """Query callback returning whether ambient snowfall is paused for this session."""
+        self._snowfall_paused_provider = provider
+
+    def _append_snowfall_menu_action(self, menu):
+        if theme().get('decor') != 'christmas':
+            return None
+        if menu.actions():
+            menu.addSeparator()
+        action = menu.addAction(tr('暂停飘雪'))
+        action.setCheckable(True)
+        paused = bool(self._snowfall_paused_provider()) if callable(self._snowfall_paused_provider) else False
+        action.setChecked(paused)
+        action.toggled.connect(self.snowfall_pause_requested.emit)
+        return action
+
+    def build_canvas_context_menu(self, *, bubble_index: int | None = None):
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        if bubble_index is not None and 0 <= bubble_index < len(self.items):
+            self._focus_context_bubble(bubble_index)
+            self._populate_bubble_menu(menu)
+        self._append_snowfall_menu_action(menu)
+        if not menu.actions():
+            menu.deleteLater()
+            return None
+        return menu
+
+    def _show_canvas_context_menu(self, global_pos):
+        menu = self.build_canvas_context_menu()
+        if menu is not None:
+            menu.exec(global_pos)
+            menu.deleteLater()
+
     def _show_canvas_bubble_context_menu(self, index, global_pos):
         if not 0 <= index < len(self.items):
             return
         self._focus_context_bubble(index)
-        self._show_bubble_context_menu(global_pos)
+        self._context_from_canvas = True
+        try:
+            self._show_bubble_context_menu(global_pos)
+        finally:
+            self._context_from_canvas = False
 
     def _focus_context_bubble(self, index):
         self._set_current_block(index)
@@ -1676,7 +1721,10 @@ class EditorPage(QWidget):
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         self._populate_bubble_menu(menu)
+        if getattr(self, '_context_from_canvas', False):
+            self._append_snowfall_menu_action(menu)
         menu.exec(global_pos)
+        menu.deleteLater()
 
     def _populate_bubble_menu(self, menu):
         menu.clear()

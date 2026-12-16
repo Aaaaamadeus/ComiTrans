@@ -10,6 +10,8 @@ import uuid
 
 from PySide6.QtCore import (
     QElapsedTimer,
+    QEvent,
+    QRect,
     QRectF,
     QSettings,
     QSignalBlocker,
@@ -41,6 +43,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -79,11 +82,25 @@ from .api_config_page import ApiConfigPage
 from .color_picker import TextColorPicker
 from .editor_page import EditorPage
 from .error_log_page import ErrorLogPage
+from .festive import (
+    CelebrationOverlay,
+    GarlandStrip,
+    SnowfallOverlay,
+    attach_brand_ornament,
+    is_christmas_decor,
+)
 from .font_picker import TranslationFontPicker
 from .halftone import COMPACT_BREAKPOINT, draw_tone
 from .inspector_widgets import CollapsibleSection, ElidedPathLineEdit
 from .log_panel import LogPanel
-from .manga_components import PanelHeading, StageFocus
+from .manga_components import (
+    FestiveBadgeIcon,
+    PanelHeading,
+    StageFocus,
+    attach_festive_list_overlay,
+    draw_holly_sprig,
+    draw_santa_hat,
+)
 from .motion import (
     SlidingNavUnderline,
     StatusShimmerOverlay,
@@ -97,9 +114,20 @@ from .motion import (
     set_reduced_motion,
 )
 from .preview import ImagePreview
+from .seasonal import SeasonalNoticeCard, SeasonalSkinController, desired_skin_name
 from .star_prompt import STAR_PROMPT_PROBABILITY, StarPrompt
 from .step_panel import STAGE_LABELS, STAGE_ORDER, StepPanel
-from .theme import apply_theme, brand_font, color, refresh_style, set_themed_icon, theme_changed
+from .theme import (
+    apply_theme,
+    brand_font,
+    color,
+    connect_theme_changed,
+    refresh_style,
+    set_skin,
+    set_themed_icon,
+    skin_asset_path,
+    theme_changed,
+)
 from .window_chrome import apply_window_chrome, watch_window_chrome
 
 
@@ -107,19 +135,94 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 DOCUMENT_EXTS = IMAGE_EXTS | PROJECT_EXTS
 
 
+class _DropZoneDecorOverlay(QWidget):
+    """Mouse-transparent Christmas Santa hat & holly corner overlay for the queue drop zone."""
+
+    def __init__(self, drop_zone: QWidget, host: QWidget) -> None:
+        super().__init__(host)
+        self._drop_zone = drop_zone
+        self._host = host
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setGeometry(host.rect())
+        host.installEventFilter(self)
+        drop_zone.installEventFilter(self)
+        connect_theme_changed(self, self._refresh)
+        self.show()
+        self.raise_()
+
+    def _refresh(self, *_args) -> None:
+        if not isValid(self) or not isValid(self._host):
+            return
+        if self.geometry() != self._host.rect():
+            self.setGeometry(self._host.rect())
+        self.raise_()
+        self.update()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched in (self._host, self._drop_zone) and isValid(self) and isValid(self._host):
+            if event.type() in (QEvent.Resize, QEvent.Move, QEvent.Show, QEvent.Hide, QEvent.LayoutRequest):
+                self._refresh()
+        return super().eventFilter(watched, event)
+
+    def hat_rect(self) -> QRectF:
+        """Return the perched top-right Santa hat rect relative to host."""
+        r = QRectF(self._drop_zone.geometry())
+        hat_size = 24.0
+        x = min(float(self.width()) - hat_size - 1.0, r.right() - 17.0)
+        y = max(1.0, r.top() - 11.0)
+        return QRectF(x, y, hat_size, hat_size)
+
+    def holly_rect(self) -> QRectF:
+        """Return the bottom-left holly corner rect relative to host."""
+        r = QRectF(self._drop_zone.geometry())
+        holly_size = 18.0
+        x = max(1.0, r.left() - 4.0)
+        y = min(float(self.height()) - holly_size - 1.0, r.bottom() - 14.0)
+        return QRectF(x, y, holly_size, holly_size)
+
+    def paintEvent(self, event) -> None:
+        if not is_christmas_decor() or not isValid(self._drop_zone) or not self._drop_zone.isVisible():
+            return
+        r = self._drop_zone.geometry()
+        if r.width() < 40 or r.height() < 40:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        draw_santa_hat(p, self.hat_rect(), angle_deg=16.0)
+        draw_holly_sprig(p, self.holly_rect())
+        p.end()
+
+
 class BrandTopBar(QFrame):
-    """Top bar with subtle halftone accent restricted strictly near the left brand logo."""
+    """Top bar with subtle halftone accent near the brand logo, or snow-eave edge in Christmas skin."""
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.width() < 320 or self.height() < 24:
+        w, h = self.width(), self.height()
+        if is_christmas_decor():
+            if w <= 24 or h <= 16:
+                return
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setOpacity(0.24)
+            draw_tone(
+                painter,
+                QRectF(0, 0, w, min(14.0, h * 0.24)),
+                compact=w < COMPACT_BREAKPOINT,
+                profile='snow',
+                direction='left',
+            )
+            painter.end()
+            return
+        if w < 320 or h < 24:
             return
         painter = QPainter(self)
-        tone_w = min(132, max(64, int(self.width() * 0.10)))
+        tone_w = min(132, max(64, int(w * 0.10)))
         draw_tone(
             painter,
-            QRectF(0, 0, tone_w, self.height() - 1),
-            compact=self.width() < COMPACT_BREAKPOINT,
+            QRectF(0, 0, tone_w, h - 1),
+            compact=w < COMPACT_BREAKPOINT,
             profile='quiet',
             direction='left',
         )
@@ -167,8 +270,6 @@ def _spinner_icon(angle_deg: int) -> QIcon:
     painter.drawArc(QRectF(2.5, 2.5, 11.0, 11.0), -angle_deg * 16, 250 * 16)
     painter.end()
     return QIcon(pix)
-
-
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -231,14 +332,43 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         watch_window_chrome(self)
-        self._star_prompt = StarPrompt(self.centralWidget())
+        self._pending_seasonal_notice: str | None = None
+        self._celebrated_batch_id = None
+        self._active_window_icon_path = app_config.ICON_PATH
+        central = self.centralWidget()
+        self._snowfall = SnowfallOverlay(central)
+        self._snowfall.set_enabled(bool(self.config.get('ui_snowfall', True)))
+        self._register_snowfall_exclusions()
+        self._celebration = CelebrationOverlay(central)
+        self._star_prompt = StarPrompt(central)
+        self._seasonal_notice = SeasonalNoticeCard(central)
+        self._snowfall.register_exclusion_widget(self._star_prompt)
+        self._snowfall.register_exclusion_widget(self._seasonal_notice)
+        self._seasonal_controller = SeasonalSkinController(
+            setting=self.config.get('ui_seasonal_skin', 'auto'),
+            dismissed_season=self.config.get('ui_skin_dismissed_season'),
+            notice_season=self.config.get('ui_skin_notice_season'),
+            apply_callback=self._apply_seasonal_skin,
+            persist_callback=self._persist_seasonal_updates,
+            parent=self,
+        )
+        self._seasonal_controller.notice_requested.connect(self._on_seasonal_notice_requested)
+        self._seasonal_notice.switch_back_requested.connect(self._on_seasonal_switch_back)
+        theme_changed.changed.connect(self._on_festive_theme_changed)
+        self._festive_theme_connected = True
+        self._seasonal_controller.start()
+        self._sync_festive_shell()
         self._append_log(tr('本地客户端已就绪。'))
         if self.config["api_key"] and self.config["api_key"] == self.config["translation_model"]:
             self._append_log(tr('警告：API Key 与模型名相同，看起来把模型名填到了密钥栏。'))
         self._update_actions()
 
     def _build_ui(self) -> None:
-        apply_theme(QApplication.instance(), self.config.get('ui_theme', 'auto'))
+        initial_skin = desired_skin_name(
+            setting=self.config.get('ui_seasonal_skin', 'auto'),
+            dismissed_season=self.config.get('ui_skin_dismissed_season'),
+        )
+        apply_theme(QApplication.instance(), self.config.get('ui_theme', 'auto'), skin=initial_skin)
         central = QWidget()
         central.setObjectName("appRoot")
         self.setCentralWidget(central)
@@ -250,6 +380,7 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         top_bar = BrandTopBar()
         top_bar.setObjectName("topBar")
+        self._top_bar = top_bar
         header = QHBoxLayout(top_bar)
         self._header_layout = header
         header.setContentsMargins(20, 8, 20, 8)
@@ -259,6 +390,7 @@ class MainWindow(QMainWindow):
         self._brand_title = title
         title.setFont(brand_font(38))
         title.setContentsMargins(0, 0, 12, 0)
+        self._brand_ornament = attach_brand_ornament(title)
         header.addWidget(title)
         header.addSpacing(8)
         self._nav_auto = QPushButton(tr('自动处理'))
@@ -274,6 +406,10 @@ class MainWindow(QMainWindow):
         self.update_button.setCursor(Qt.PointingHandCursor)
         self.update_button.hide()
         header.addWidget(self.update_button, 0, Qt.AlignVCenter)
+        self._topbar_festive_badge = FestiveBadgeIcon('santa-hat', size=18, angle_deg=-10.0, parent=top_bar)
+        self._topbar_festive_badge.setObjectName('topbarFestiveBadge')
+        self._topbar_festive_badge.setVisible(is_christmas_decor())
+        header.addWidget(self._topbar_festive_badge, 0, Qt.AlignVCenter)
         self.status_pill = QFrame()
         self.status_pill.setObjectName('statusPill')
         self.status_pill.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
@@ -325,6 +461,9 @@ class MainWindow(QMainWindow):
         self._more_btn.setMenu(more_menu)
         header.addWidget(self._more_btn)
         root.addWidget(top_bar)
+        self._garland_strip = GarlandStrip(central)
+        self._garland_strip.setVisible(is_christmas_decor())
+        root.addWidget(self._garland_strip)
         self.tabs = QStackedWidget()
         self.translate_tab = QWidget()
         auto_layout = QVBoxLayout(self.translate_tab)
@@ -360,7 +499,10 @@ class MainWindow(QMainWindow):
         auto_layout.addWidget(self._bottom_bar)
         self.tabs.addWidget(self.translate_tab)
         self.api_config_page = ApiConfigPage(self.config)
+        self.api_config_page.set_external_skin_control(True)
         self.api_config_page.save_requested.connect(self._save_api_config)
+        self.api_config_page.seasonal_skin_changed.connect(self._on_seasonal_skin_setting_changed)
+        self.api_config_page.snowfall_toggled.connect(self._on_snowfall_setting_toggled)
         self.tabs.addWidget(self.api_config_page)
         self.error_log_page = ErrorLogPage(self.diagnostics)
         self.tabs.addWidget(self.error_log_page)
@@ -451,7 +593,7 @@ class MainWindow(QMainWindow):
         self._drop_hint = hint
         drop.addWidget(hint)
         layout.addWidget(self._drop_zone)
-
+        self._drop_zone_decor = _DropZoneDecorOverlay(self._drop_zone, group)
         self.file_list = QListWidget()
         self.file_list.setIconSize(QSize(44, 58))
         self.file_list.setWordWrap(True)
@@ -460,6 +602,7 @@ class MainWindow(QMainWindow):
         self.file_list.setAccessibleName(tr('漫画文件队列'))
         self.file_list.itemSelectionChanged.connect(self._on_file_selection)
         install_list_motion(self.file_list)
+        self._file_list_festive = attach_festive_list_overlay(self.file_list, hat_corner='top-left')
         layout.addWidget(self.file_list, 1)
 
         buttons = QHBoxLayout()
@@ -1361,6 +1504,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._active_task_id = self.worker.task_id
+        self._celebrated_batch_id = None
         self._warmup_task_id = None
         self._page_done_count = 0
         self._page_total_count = 0
@@ -1450,8 +1594,12 @@ class MainWindow(QMainWindow):
             self._update_actions()
 
     def _set_running(self, running: bool) -> None:
+        if hasattr(self, '_seasonal_controller'):
+            self._seasonal_controller.set_busy(running)
         if running:
             self._star_prompt.dismiss()
+            if hasattr(self, '_celebration'):
+                self._celebration.dismiss()
             self._set_status(tr('正在翻译'), "running")
             self.stage_focus.set_stage('—', tr('准备处理'), self.stage_label.text())
         self._update_actions()
@@ -1772,7 +1920,152 @@ class MainWindow(QMainWindow):
         if failed and total_done == expected_total:
             self._show_issue_prompt()
         if state == 'success' and success > 0 and not self._stop_requested:
+            self._trigger_christmas_celebration()
             self._maybe_show_star_prompt()
+
+    def _celebration_anchor_rect(self) -> QRect | None:
+        central = self.centralWidget()
+        if central is None or not isValid(central):
+            return None
+        for attr in ('_bottom_bar', '_control_bar'):
+            bar = getattr(self, attr, None)
+            if bar is not None and isValid(bar) and bar.isVisible():
+                top_left = bar.mapTo(central, bar.rect().topLeft())
+                return QRect(top_left, bar.size())
+        return None
+
+    def _trigger_christmas_celebration(self) -> bool:
+        if not is_christmas_decor() or not hasattr(self, '_celebration'):
+            return False
+        if self._active_task_id is not None and self._celebrated_batch_id == self._active_task_id:
+            return False
+        if self._active_task_id is not None:
+            self._celebrated_batch_id = self._active_task_id
+        return self._celebration.trigger(self._celebration_anchor_rect())
+
+    def _register_snowfall_exclusions(self) -> None:
+        self._snowfall.register_exclusion_widget(self._settings_panel)
+        self._snowfall.register_exclusion_widget(self._bottom_bar)
+        self._snowfall.register_exclusion_widget(self._log_panel)
+        self._snowfall.register_exclusion_widget(self.error_log_page)
+        self._snowfall.register_exclusion_widget(self.editor_page._properties_panel)
+        format_painter = getattr(self.editor_page, '_format_painter_panel', None)
+        if format_painter is not None:
+            self._snowfall.register_exclusion_widget(format_painter)
+        # Plan §4.4: zero snow over Settings form cards across all settings tabs.
+        for card in self.api_config_page.findChildren(QFrame, 'settingsCard'):
+            self._snowfall.register_exclusion_widget(card)
+        for box in self.api_config_page.findChildren(QGroupBox):
+            if box.property('card'):
+                self._snowfall.register_exclusion_widget(box)
+        self._snowfall.register_exclusion_rect_provider(
+            'original_preview_page',
+            lambda: self.original_view.page_rect_in(self._snowfall),
+        )
+        self._snowfall.register_exclusion_rect_provider(
+            'result_preview_page',
+            lambda: self.result_view.page_rect_in(self._snowfall),
+        )
+        self._snowfall.register_exclusion_rect_provider(
+            'editor_canvas_page',
+            lambda: self.editor_page.preview.page_rect_in(self._snowfall),
+        )
+        self.editor_page.set_snowfall_paused_provider(self._snowfall.is_session_paused)
+        self.editor_page.snowfall_pause_requested.connect(self._snowfall.set_session_paused)
+        self.editor_page.canvas_interaction.connect(lambda: self._snowfall.pause_briefly(180))
+        self.original_view.canvas_interaction.connect(lambda: self._snowfall.pause_briefly(180))
+        self.result_view.canvas_interaction.connect(lambda: self._snowfall.pause_briefly(180))
+
+    def _sync_window_icon(self) -> None:
+        icon_path = (
+            skin_asset_path('app-icon', 'comitrans-xmas.ico')
+            if is_christmas_decor()
+            else None
+        ) or app_config.ICON_PATH
+        self._active_window_icon_path = icon_path
+        self.setWindowIcon(QIcon(str(icon_path)))
+
+    def _visible_garland_height(self) -> int:
+        garland = getattr(self, '_garland_strip', None)
+        if garland is None or not isValid(garland) or garland.isHidden():
+            return 0
+        height_fn = getattr(garland, 'height_for_width', None)
+        if callable(height_fn):
+            return max(0, int(height_fn(self.width())))
+        return max(0, garland.height() or garland.sizeHint().height())
+
+    def _sync_garland_visibility(self) -> None:
+        if not isValid(self) or not hasattr(self, '_garland_strip') or not isValid(self._garland_strip):
+            return
+        on_diagnosis = (
+            hasattr(self, 'tabs')
+            and hasattr(self, 'error_log_page')
+            and self.tabs.currentWidget() is self.error_log_page
+        )
+        show_garland = is_christmas_decor() and not on_diagnosis
+        was_visible = not self._garland_strip.isHidden()
+        self._garland_strip.setVisible(show_garland)
+        if show_garland:
+            self._garland_strip.update()
+        if was_visible != show_garland:
+            self._apply_compact_layout()
+
+    def _sync_festive_shell(self) -> None:
+        if not isValid(self):
+            return
+        festive = is_christmas_decor()
+        if hasattr(self, '_topbar_festive_badge') and isValid(self._topbar_festive_badge):
+            self._topbar_festive_badge.setVisible(festive)
+            self._topbar_festive_badge.update()
+        self._sync_garland_visibility()
+        if hasattr(self, '_top_bar') and isValid(self._top_bar):
+            self._top_bar.update()
+        for decor_name in ('_drop_zone_decor', '_file_list_festive'):
+            decor = getattr(self, decor_name, None)
+            if decor is not None and isValid(decor):
+                decor.update()
+        self._sync_window_icon()
+        for overlay_name in ('_snowfall', '_celebration', '_star_prompt', '_seasonal_notice'):
+            overlay = getattr(self, overlay_name, None)
+            if overlay is not None and isValid(overlay):
+                overlay.raise_()
+
+    def _on_festive_theme_changed(self, _mode: str) -> None:
+        if not isValid(self):
+            return
+        self._sync_festive_shell()
+
+    def _apply_seasonal_skin(self, skin_name: str) -> None:
+        set_skin(skin_name, app=QApplication.instance())
+        self._sync_festive_shell()
+
+    def _persist_seasonal_updates(self, updates: dict) -> None:
+        try:
+            self.config = save_ai_config(updates)
+        except OSError:
+            for key, value in updates.items():
+                self.config[key] = value
+
+    def _on_seasonal_notice_requested(self, variant: str) -> None:
+        if self.isVisible():
+            self._seasonal_notice.show_notice(variant)
+        else:
+            self._pending_seasonal_notice = variant
+
+    def _flush_pending_seasonal_notice(self) -> None:
+        variant = self._pending_seasonal_notice
+        if variant and isValid(self) and self.isVisible() and isValid(self._seasonal_notice):
+            self._pending_seasonal_notice = None
+            self._seasonal_notice.show_notice(variant)
+
+    def _on_seasonal_switch_back(self) -> None:
+        self._seasonal_controller.dismiss_current_season()
+
+    def _on_seasonal_skin_setting_changed(self, setting: str) -> None:
+        self._seasonal_controller.update_config(setting=setting)
+
+    def _on_snowfall_setting_toggled(self, enabled: bool) -> None:
+        self._snowfall.set_enabled(bool(enabled))
 
     def _maybe_show_star_prompt(self):
         if random.random() < STAR_PROMPT_PROBABILITY:
@@ -1825,6 +2118,7 @@ class MainWindow(QMainWindow):
         self._nav_editor.setChecked(page is self.editor_page)
         self._settings_btn.setChecked(page is self.api_config_page)
         self._logs_btn.setChecked(page is self.error_log_page)
+        self._sync_garland_visibility()
         if page is self.error_log_page:
             self.error_log_page.refresh()
         if page is self.editor_page:
@@ -1991,6 +2285,8 @@ class MainWindow(QMainWindow):
         apply_window_chrome(self)
         self._apply_compact_layout()
         QTimer.singleShot(0, self, self._apply_deferred_compact_layout)
+        if getattr(self, '_pending_seasonal_notice', None):
+            QTimer.singleShot(0, self, self._flush_pending_seasonal_notice)
         if not self._warmup_scheduled and self.pipeline is None:
             self._warmup_scheduled = True
             self._warmup_timer.start()
@@ -2004,6 +2300,8 @@ class MainWindow(QMainWindow):
         self._apply_compact_layout()
         if hasattr(self, '_star_prompt'):
             self._star_prompt.reposition()
+        if hasattr(self, '_seasonal_notice'):
+            self._seasonal_notice.reposition()
 
     def _schedule_save_preferences(self) -> None:
         self._pref_status.setText(tr('修改待保存…'))
@@ -2080,6 +2378,13 @@ class MainWindow(QMainWindow):
         set_reduced_motion(self.config.get('ui_reduced_motion', False))
         self._sync_step_panel_config()
         apply_theme(QApplication.instance(), self.config.get('ui_theme', 'auto'))
+        self._seasonal_controller.update_config(
+            setting=self.config.get('ui_seasonal_skin', 'auto'),
+            dismissed_season=self.config.get('ui_skin_dismissed_season'),
+            notice_season=self.config.get('ui_skin_notice_season'),
+        )
+        self._snowfall.set_enabled(bool(self.config.get('ui_snowfall', True)))
+        self._sync_festive_shell()
         self._font_picker.load_config(self.config)
         self._translation_color.set_color(self.config.get('text_color'))
         self.editor_page.set_watermark_enabled(bool(self.config.get("watermark_enabled", True)))
@@ -2199,6 +2504,20 @@ class MainWindow(QMainWindow):
         if self._inspector_user_choice is not None:
             self._ui_settings.setValue("ui/inspectorVisible", self._inspector_user_choice)
         self._star_prompt.dismiss()
+        if hasattr(self, '_seasonal_controller'):
+            self._seasonal_controller.stop()
+        if hasattr(self, '_seasonal_notice'):
+            self._seasonal_notice.dismiss()
+        if hasattr(self, '_celebration'):
+            self._celebration.dismiss()
+        if hasattr(self, '_snowfall'):
+            self._snowfall.set_enabled(False)
+        if getattr(self, '_festive_theme_connected', False):
+            self._festive_theme_connected = False
+            try:
+                theme_changed.changed.disconnect(self._on_festive_theme_changed)
+            except (RuntimeError, TypeError):
+                pass
         self.editor_page.shutdown_jobs()
         event.accept()
         if launch:

@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import pi, sin
+from math import cos, pi, radians, sin
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 from shiboken6 import isValid
 
 from ..i18n import tr, ui_language
+from . import theme as _theme_mod
+from .manga_components import draw_santa_hat
 from .motion import reduced_motion
-from .theme import color, connect_theme_changed, ui_font
+from .theme import color, connect_theme_changed, theme, theme_name, ui_font
 
 
 STAGE_ORDER = ["start", "detect", "ocr", "translate", "inpaint", "typeset", "save"]
@@ -57,6 +59,35 @@ _NORMAL_HEIGHT = 112
 _COMPACT_HEIGHT = 66
 _PULSE_INTERVAL_MS = 16
 _PULSE_PERIOD_TICKS = 75
+_BASE_FLASH_MS = 440
+_XMAS_BLOOM_MS = 280
+_XMAS_BREATHE_MS = 1200.0
+
+
+def _is_christmas() -> bool:
+    return theme().get('decor') == 'christmas'
+
+
+def _festive_frozen() -> bool:
+    try:
+        from .festive import is_festive_frozen
+        return bool(is_festive_frozen())
+    except Exception:
+        return False
+
+
+def _festive_bulb_colors(palette: dict | None = None) -> list[str]:
+    pal = theme() if palette is None else palette
+    helper = getattr(_theme_mod, 'festive_bulb_colors', None)
+    if callable(helper):
+        return list(helper(pal))
+    return [pal['accentLine'], pal['candle'], pal['pine'], pal.get('ice', pal['snow'])]
+
+
+def _stage_bulb_color(stage: str, palette: dict | None = None) -> QColor:
+    cycle = _festive_bulb_colors(palette)
+    idx = STAGE_ORDER.index(stage) if stage in STAGE_ORDER else 0
+    return QColor(cycle[idx % len(cycle)])
 
 
 @dataclass(frozen=True)
@@ -539,12 +570,15 @@ class StepPanel(QWidget):
             views[stage] = _StageView(stage=stage, state=state, badge=badge, sublabel=sublabel, tooltip=tip)
         return views
 
+    def _motion_paused(self) -> bool:
+        return reduced_motion() or (_is_christmas() and _festive_frozen())
+
     def _sync_pulse_timer(self, views: dict[str, _StageView]) -> None:
         now = int(self._pulse_clock.elapsed())
         self._done_flash_until = {k: v for k, v in self._done_flash_until.items() if v > now}
         any_running = any(view.state == RUNNING for view in views.values())
         any_flashing = bool(self._done_flash_until)
-        should_pulse = (any_running or any_flashing) and not reduced_motion() and self.isVisible()
+        should_pulse = (any_running or any_flashing) and not self._motion_paused() and self.isVisible()
         if should_pulse:
             if not self._pulse_timer.isActive():
                 self._pulse_timer.start()
@@ -571,13 +605,17 @@ class StepPanel(QWidget):
             return
         views = self._compute_stage_views()
         now = int(self._pulse_clock.elapsed())
-        can_flash = self.isVisible() and not reduced_motion()
+        is_xmas = _is_christmas()
+        can_flash = self.isVisible() and not self._motion_paused()
         summary = []
         for index, stage in enumerate(STAGE_ORDER, start=1):
             view = views[stage]
             old_state = self._prev_stage_states.get(stage)
-            if can_flash and old_state == RUNNING and view.state == DONE:
-                self._done_flash_until[stage] = now + 440
+            if can_flash and view.state == DONE and (
+                (is_xmas and old_state is not None and old_state != DONE)
+                or (not is_xmas and old_state == RUNNING)
+            ):
+                self._done_flash_until[stage] = now + (_XMAS_BLOOM_MS if is_xmas else _BASE_FLASH_MS)
             self._prev_stage_states[stage] = view.state
             name, status = self._labels[stage]
             name.setText(f'{index:02d} {tr(STAGE_LABELS[stage])}')
@@ -758,7 +796,30 @@ class StepPanel(QWidget):
         dot_center = QPointF(rect.left() + 4.0, rect.center().y())
         any_running = any(v.state == RUNNING for v in views.values())
         any_failed = self._task_phase == 'failed' or any(v.state == FAILED for v in views.values())
-        if any_failed:
+        if _is_christmas():
+            pal = theme()
+            if any_failed:
+                painter.setPen(QPen(QColor(pal['accent']), 1.8))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(dot_center, 3.5, 3.5)
+            elif any_running:
+                dot_c = QColor(pal['candle'])
+                if not self._motion_paused() and self._pulse_timer.isActive():
+                    ms = float(self._pulse_clock.elapsed())
+                    phase = 0.5 + 0.5 * sin(2 * pi * ms / _XMAS_BREATHE_MS)
+                    dot_c.setAlphaF(0.62 + 0.38 * phase)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(dot_c)
+                painter.drawEllipse(dot_center, 3.5, 3.5)
+            elif self._task_phase == 'done':
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['pine']))
+                painter.drawEllipse(dot_center, 3.5, 3.5)
+            else:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['secondary']))
+                painter.drawEllipse(dot_center, 3.0, 3.0)
+        elif any_failed:
             painter.setPen(QPen(QColor(color('ink')), 1.8))
             painter.setBrush(Qt.NoBrush)
             painter.drawEllipse(dot_center, 3.5, 3.5)
@@ -790,6 +851,70 @@ class StepPanel(QWidget):
         travel: bool = False,
         arrow_at: QPointF | None = None,
     ) -> None:
+        if _is_christmas():
+            pal = theme()
+            wire = QColor(pal['ruleStrong'])
+            if skipped:
+                pen = QPen(wire, 1.2, Qt.DashLine, Qt.RoundCap)
+            elif energized:
+                pen = QPen(wire, 1.65, Qt.SolidLine, Qt.RoundCap)
+            else:
+                idle_wire = QColor(wire)
+                idle_wire.setAlpha(185)
+                pen = QPen(idle_wire, 1.25, Qt.SolidLine, Qt.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(path)
+
+            # Twine subtle evergreen pine-needle accents along active/idle string wires.
+            if not skipped:
+                total_len = path.length()
+                end_margin = 5.5 if arrow_at is not None else 2.5
+                if total_len > end_margin + 3.5:
+                    pine_c = QColor(pal['pine'])
+                    pine_c.setAlpha(220 if energized else 145)
+                    needle_len = 3.5 if energized else 2.8
+                    painter.setPen(QPen(pine_c, 1.15, Qt.SolidLine, Qt.RoundCap))
+                    step = 5.6
+                    dist = 3.2
+                    while dist <= total_len - end_margin:
+                        pct = path.percentAtLength(dist)
+                        pt = path.pointAtPercent(pct)
+                        # Qt angleAtPercent is CCW from +X; negate for screen Y-down coords.
+                        tangent = -radians(path.angleAtPercent(pct))
+                        for delta in (-0.68, 0.68):
+                            ang = tangent + pi + delta
+                            painter.drawLine(
+                                pt,
+                                QPointF(pt.x() + cos(ang) * needle_len, pt.y() + sin(ang) * needle_len),
+                            )
+                        dist += step
+
+            if arrow_at is not None:
+                arrow_color = QColor(wire)
+                if not energized and not skipped:
+                    arrow_color.setAlpha(185)
+                painter.setPen(QPen(arrow_color, 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                x, y = arrow_at.x(), arrow_at.y()
+                chevron = QPainterPath(QPointF(x - 3.6, y - 2.6))
+                chevron.lineTo(x, y)
+                chevron.lineTo(x - 3.6, y + 2.6)
+                painter.drawPath(chevron)
+
+            if travel and energized and not self._motion_paused() and self._pulse_timer.isActive():
+                base_t = ((self._pulse_clock.elapsed() % 1200) / 1200.0) * 1.12 - 0.02
+                painter.setPen(Qt.NoPen)
+                spark = QColor(pal['candle'])
+                for offset, rad, alpha in ((0.0, 2.6, 240), (-0.055, 1.9, 145), (-0.11, 1.3, 68)):
+                    t = base_t + offset
+                    if 0.0 <= t <= 1.0:
+                        pt = path.pointAtPercent(t)
+                        c = QColor(spark)
+                        c.setAlpha(alpha)
+                        painter.setBrush(c)
+                        painter.drawEllipse(pt, rad, rad)
+            return
+
         if skipped:
             pen = QPen(QColor(color('ruleStrong')), 1.3, Qt.DashLine, Qt.RoundCap)
         elif energized:
@@ -876,7 +1001,11 @@ class StepPanel(QWidget):
         # Fork junction dot
         fork_active = ocr_done and (_is_active_branch(tr_state) or _is_active_branch(in_state))
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(color('ink') if fork_active else color('ruleStrong')))
+        if _is_christmas():
+            pal = theme()
+            painter.setBrush(QColor(pal['candle'] if fork_active else pal['ruleStrong']))
+        else:
+            painter.setBrush(QColor(color('ink') if fork_active else color('ruleStrong')))
         painter.drawEllipse(fork_pt, 2.5, 2.5)
 
         # 4. translate / inpaint -> join point
@@ -915,7 +1044,26 @@ class StepPanel(QWidget):
         # Join gate indicator (hollow -> half-filled -> solid)
         gate_r = 3.8
         gate_rect = QRectF(join_pt.x() - gate_r, join_pt.y() - gate_r, gate_r * 2, gate_r * 2)
-        if both_arrived:
+        if _is_christmas():
+            pal = theme()
+            wire_c = QColor(pal['ruleStrong'])
+            if both_arrived:
+                painter.setPen(QPen(wire_c, 1.3))
+                painter.setBrush(QColor(pal['pine']))
+                painter.drawEllipse(join_pt, gate_r, gate_r)
+            elif tr_arrived or in_arrived:
+                painter.setPen(QPen(wire_c, 1.3))
+                painter.setBrush(QColor(pal['paper']))
+                painter.drawEllipse(join_pt, gate_r, gate_r)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['candle']))
+                start_angle = 0 if tr_arrived else 180 * 16
+                painter.drawPie(gate_rect, start_angle, 180 * 16)
+            else:
+                painter.setPen(QPen(wire_c, 1.3))
+                painter.setBrush(QColor(pal['paper']))
+                painter.drawEllipse(join_pt, gate_r - 0.3, gate_r - 0.3)
+        elif both_arrived:
             painter.setPen(QPen(QColor(color('ink')), 1.5))
             painter.setBrush(QColor(color('ink')))
             painter.drawEllipse(join_pt, gate_r, gate_r)
@@ -969,6 +1117,9 @@ class StepPanel(QWidget):
         return fallback, QFontMetrics(fallback).elidedText(compact, Qt.ElideRight, max(16, int(avail_w)))
 
     def _draw_node(self, painter: QPainter, rect: QRectF, view: _StageView) -> None:
+        if _is_christmas():
+            self._draw_christmas_node(painter, rect, view)
+            return
         state = view.state
         radius = 7.0 if self._compact else 8.0
         is_running = state == RUNNING
@@ -1126,6 +1277,326 @@ class StepPanel(QWidget):
             painter.setPen(QColor(color('paper')))
             painter.drawText(b_rect, Qt.AlignCenter, badge_text)
 
+    def _draw_christmas_node(self, painter: QPainter, rect: QRectF, view: _StageView) -> None:
+        pal = theme()
+        is_dark = theme_name() == 'dark'
+        state = view.state
+        radius = min(rect.height() / 2.0, 10.0 if self._compact else 12.0)
+        bulb_color = _stage_bulb_color(view.stage, pal)
+        is_running = state == RUNNING
+        is_done = state == DONE
+        is_ready = state == READY
+        is_failed = state == FAILED
+        is_skipped = state == SKIPPED
+
+        paper = QColor(pal['paper'])
+        tint: QColor | None = None
+        if is_running:
+            tint = QColor(pal['candle'])
+            tint.setAlpha(34 if is_dark else 24)
+            border_pen = QPen(QColor(pal['candle']), 1.5)
+            fg = QColor(pal['ink'])
+            sub_fg = QColor(pal['secondary'])
+        elif is_done:
+            tint = QColor(bulb_color)
+            tint.setAlpha(28 if is_dark else 18)
+            border_c = QColor(bulb_color)
+            border_c.setAlpha(210 if is_dark else 190)
+            border_pen = QPen(border_c, 1.25)
+            fg = QColor(pal['ink'])
+            sub_fg = QColor(pal['secondary'])
+        elif is_ready:
+            tint = QColor(pal['pine'])
+            tint.setAlpha(24 if is_dark else 16)
+            border_pen = QPen(QColor(pal['pine']), 1.35)
+            fg = QColor(pal['ink'])
+            sub_fg = QColor(pal['ink'])
+        elif is_failed:
+            border_pen = QPen(QColor(pal['accent']), 1.6, Qt.DashLine)
+            fg = QColor(pal['ink'])
+            sub_fg = QColor(pal['ink'])
+        elif is_skipped:
+            border_pen = QPen(QColor(pal['ruleStrong']), 1.1, Qt.DashLine)
+            fg = QColor(pal['secondary'])
+            sub_fg = QColor(pal['secondary'])
+        elif state == CANCELLED:
+            border_pen = QPen(QColor(pal['rule']), 1.0, Qt.DashLine)
+            fg = QColor(pal['disabled'])
+            sub_fg = QColor(pal['disabled'])
+        else:
+            border_pen = QPen(QColor(pal['rule']), 1.0)
+            fg = QColor(pal['secondary'])
+            sub_fg = QColor(pal['disabled'])
+
+        painter.setPen(border_pen)
+        painter.setBrush(paper)
+        painter.drawRoundedRect(rect, radius, radius)
+        if tint is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(tint)
+            painter.drawRoundedRect(rect.adjusted(0.8, 0.8, -0.8, -0.8), max(2.0, radius - 0.8), max(2.0, radius - 0.8))
+
+        if self._hover_target == ('node', view.stage) and not is_running:
+            hover_c = QColor(pal['muted'])
+            hover_c.setAlpha(90)
+            painter.setPen(QPen(QColor(pal['ruleStrong']), 1.1))
+            painter.setBrush(hover_c)
+            painter.drawRoundedRect(rect, radius, radius)
+
+        # Miniature string-light bulb on the left inside the node.
+        pad_x = 6.0 if self._compact else 9.0
+        glyph_r = 4.3 if self._compact else 5.5
+        gx = rect.left() + pad_x + glyph_r
+        gy = rect.center().y()
+        self._draw_christmas_bulb(painter, QPointF(gx, gy), glyph_r, state, view.stage, pal)
+
+        badge_font = ui_font(10 if self._compact else 11, QFont.Bold, mono=True)
+        fm_badge = QFontMetrics(badge_font)
+        right_cursor = rect.right() - (5.0 if self._compact else 8.0)
+
+        badge_text = view.badge
+        show_inline_badge = bool(badge_text) and rect.width() >= 96.0
+        if show_inline_badge:
+            bw = float(fm_badge.horizontalAdvance(badge_text)) + 10.0
+            bh = 15.0 if self._compact else 16.0
+            b_rect = QRectF(right_cursor - bw, rect.center().y() - bh / 2.0, bw, bh)
+            painter.setPen(QPen(QColor(pal['ruleStrong']), 1.0))
+            painter.setBrush(QColor(pal['muted']))
+            painter.drawRoundedRect(b_rect, 4.0, 4.0)
+            painter.setFont(badge_font)
+            painter.setPen(QColor(pal['ink']))
+            painter.drawText(b_rect, Qt.AlignCenter, badge_text)
+            right_cursor = b_rect.left() - 6.0
+
+        # Explicit failure text in ink color (never red-only error cue).
+        fail_tag_drawn = False
+        if is_failed:
+            fail_text = tr('失败')
+            fail_font = ui_font(10, QFont.Bold)
+            fw = float(QFontMetrics(fail_font).horizontalAdvance(fail_text)) + 8.0
+            fh = 14.0 if self._compact else 15.5
+            if right_cursor - (gx + glyph_r + 6.0) - fw >= 28.0:
+                f_rect = QRectF(right_cursor - fw, rect.center().y() - fh / 2.0, fw, fh)
+                painter.setPen(QPen(QColor(pal['accent']), 1.1))
+                painter.setBrush(QColor(pal['paper']))
+                painter.drawRoundedRect(f_rect, 4.0, 4.0)
+                painter.setFont(fail_font)
+                painter.setPen(QColor(pal['ink']))
+                painter.drawText(f_rect, Qt.AlignCenter, fail_text)
+                right_cursor = f_rect.left() - 6.0
+                fail_tag_drawn = True
+
+        sub_text = view.sublabel if (not self._compact and not is_failed and rect.width() >= 185.0) else ""
+        if sub_text:
+            sub_font = ui_font(10, QFont.Normal)
+            fm_sub = QFontMetrics(sub_font)
+            sw = float(fm_sub.horizontalAdvance(sub_text))
+            if right_cursor - (gx + glyph_r + 6.0) - sw >= 82.0:
+                s_rect = QRectF(right_cursor - sw, rect.top(), sw, rect.height())
+                painter.setFont(sub_font)
+                painter.setPen(sub_fg)
+                painter.drawText(s_rect, Qt.AlignRight | Qt.AlignVCenter, sub_text)
+                right_cursor = s_rect.left() - 8.0
+
+        text_left = gx + glyph_r + (4.5 if self._compact else 6.0)
+        avail_text_w = max(16.0, right_cursor - text_left)
+        base_size = 11 if self._compact or self.width() < 860 else 12
+        weight = QFont.Bold if state in (RUNNING, DONE, READY, FAILED) else QFont.Medium
+        if is_failed and not fail_tag_drawn:
+            fail_text = tr('失败')
+            compact_name = tr(STAGE_COMPACT_LABELS[view.stage])
+            label_font = ui_font(max(10, base_size - 1), QFont.Bold)
+            fm = QFontMetrics(label_font)
+            combined = f"{compact_name}·{fail_text}"
+            if fm.horizontalAdvance(combined) <= avail_text_w:
+                label_text = combined
+            else:
+                label_text = fm.elidedText(fail_text, Qt.ElideRight, max(16, int(avail_text_w)))
+        else:
+            label_font, label_text = self._fit_node_label(view.stage, avail_text_w, base_size, weight)
+        painter.setFont(label_font)
+        painter.setPen(fg)
+        painter.drawText(
+            QRectF(text_left, rect.top(), avail_text_w, rect.height()),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            label_text,
+        )
+
+        if badge_text and not show_inline_badge:
+            bw = float(fm_badge.horizontalAdvance(badge_text)) + 8.0
+            bh = 13.0
+            b_rect = QRectF(rect.right() - bw + 2.0, rect.top() - 5.0, bw, bh)
+            painter.setPen(QPen(QColor(pal['ruleStrong']), 1.0))
+            painter.setBrush(QColor(pal['muted']))
+            painter.drawRoundedRect(b_rect, 4.0, 4.0)
+            painter.setFont(badge_font)
+            painter.setPen(QColor(pal['ink']))
+            painter.drawText(b_rect, Qt.AlignCenter, badge_text)
+
+        # Crown the active running node with a miniature Santa hat perched on top-left.
+        if is_running:
+            hat_size = 10.5 if self._compact else (12.0 if rect.top() < 30.0 else 13.5)
+            hat_y = max(1.5, rect.top() - hat_size * 0.44)
+            hat_rect = QRectF(rect.left() - 1.5, hat_y, hat_size, hat_size)
+            draw_santa_hat(painter, hat_rect, angle_deg=-14.0)
+
+    def _draw_christmas_bulb(
+        self,
+        painter: QPainter,
+        center: QPointF,
+        r: float,
+        state: int,
+        stage: str,
+        pal: dict,
+    ) -> None:
+        is_dark = theme_name() == 'dark'
+        if state == FAILED:
+            # Hollow accent ring paired with ink failure text — never solid red-only.
+            painter.setPen(QPen(QColor(pal['accent']), 1.85))
+            painter.setBrush(QColor(pal['paper']))
+            painter.drawEllipse(center, r * 0.84, r * 0.84)
+            return
+
+        # Miniature golden brass socket cap on top of the bulb body.
+        cap_w = max(3.4, r * 0.92)
+        cap_h = max(2.1, r * 0.46)
+        cap_rect = QRectF(center.x() - cap_w * 0.5, center.y() - r * 1.18, cap_w, cap_h)
+        bulb_center = QPointF(center.x(), center.y() + r * 0.14)
+        rx = r * 0.94
+        ry = r * 1.04
+        brass = QColor(pal['candle'])
+        brass_rim = QColor(pal['ruleStrong'])
+        brass_rim.setAlpha(150)
+
+        def _paint_brass_socket(*, muted: bool = False) -> None:
+            sock = QColor(brass)
+            if muted:
+                sock.setAlpha(135 if is_dark else 115)
+            painter.setPen(QPen(brass_rim, 0.7))
+            painter.setBrush(sock)
+            painter.drawRoundedRect(cap_rect, 1.0, 1.0)
+            if not muted:
+                hi = QColor(pal['accentInk'])
+                hi.setAlpha(140)
+                painter.setPen(QPen(hi, 0.75, Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(
+                    QPointF(cap_rect.left() + 0.8, cap_rect.top() + 0.7),
+                    QPointF(cap_rect.right() - 0.8, cap_rect.top() + 0.7),
+                )
+
+        if state == RUNNING:
+            candle = QColor(pal['candle'])
+            if not self._motion_paused() and self._pulse_timer.isActive():
+                ms = float(self._pulse_clock.elapsed())
+                phase = 0.5 + 0.5 * sin(2 * pi * ms / _XMAS_BREATHE_MS)
+            else:
+                phase = 0.72
+            halo_r = r * (2.08 + 0.65 * phase)
+            grad = QRadialGradient(bulb_center, halo_r)
+            inner = QColor(candle)
+            inner.setAlphaF((0.48 if is_dark else 0.36) + 0.24 * phase)
+            mid = QColor(candle)
+            mid.setAlphaF((0.18 if is_dark else 0.12) + 0.12 * phase)
+            edge = QColor(candle)
+            edge.setAlpha(0)
+            grad.setColorAt(0.0, inner)
+            grad.setColorAt(0.55, mid)
+            grad.setColorAt(1.0, edge)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(grad)
+            painter.drawEllipse(bulb_center, halo_r, halo_r)
+
+            _paint_brass_socket()
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(candle)
+            painter.drawEllipse(bulb_center, rx, ry)
+            glint = QColor(pal['accentInk'])
+            glint.setAlphaF(0.82)
+            painter.setBrush(glint)
+            painter.drawEllipse(QPointF(bulb_center.x() - rx * 0.28, bulb_center.y() - ry * 0.25), r * 0.27, r * 0.27)
+        elif state in (DONE, READY):
+            bulb_c = _stage_bulb_color(stage, pal)
+            bloom_t: float | None = None
+            flash_until = self._done_flash_until.get(stage)
+            if state == DONE and flash_until is not None and not self._motion_paused():
+                rem = flash_until - int(self._pulse_clock.elapsed())
+                if rem > 0:
+                    bloom_t = 1.0 - max(0.0, min(1.0, rem / float(_XMAS_BLOOM_MS)))
+
+            base_halo_r = r * (2.28 if state == DONE else 1.72)
+            halo_r = base_halo_r + (r * 1.25 * sin(pi * bloom_t) if bloom_t is not None else 0.0)
+            grad = QRadialGradient(bulb_center, halo_r)
+            peak_alpha = (0.56 if is_dark else 0.38) if state == DONE else (0.32 if is_dark else 0.22)
+            if bloom_t is not None:
+                peak_alpha = min(0.82, peak_alpha + 0.30 * (1.0 - bloom_t))
+            inner = QColor(bulb_c)
+            inner.setAlphaF(peak_alpha)
+            mid = QColor(bulb_c)
+            mid.setAlphaF(peak_alpha * 0.38)
+            edge = QColor(bulb_c)
+            edge.setAlpha(0)
+            grad.setColorAt(0.0, inner)
+            grad.setColorAt(0.55, mid)
+            grad.setColorAt(1.0, edge)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(grad)
+            painter.drawEllipse(bulb_center, halo_r, halo_r)
+
+            if bloom_t is not None:
+                ring_c = QColor(bulb_c)
+                ring_c.setAlphaF(max(0.0, 0.55 * (1.0 - bloom_t) ** 2))
+                painter.setPen(QPen(ring_c, 1.2))
+                painter.setBrush(Qt.NoBrush)
+                bloom_r = r * (1.05 + 1.35 * bloom_t)
+                painter.drawEllipse(bulb_center, bloom_r, bloom_r)
+
+            _paint_brass_socket()
+            rim = QColor(pal['pine'] if state == READY else pal['ruleStrong'])
+            rim.setAlphaF(0.9 if state == READY else 0.42)
+            painter.setPen(QPen(rim, 1.1 if state == READY else 0.85))
+            painter.setBrush(bulb_c)
+            painter.drawEllipse(bulb_center, rx, ry)
+            glint = QColor(pal['accentInk'])
+            glint.setAlphaF(0.80)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(glint)
+            painter.drawEllipse(QPointF(bulb_center.x() - rx * 0.28, bulb_center.y() - ry * 0.25), r * 0.25, r * 0.25)
+
+            # Tiny 4-point gold sparkle tick on completed bulbs.
+            if state == DONE:
+                sx = bulb_center.x() + rx * 0.90
+                sy = bulb_center.y() - ry * 0.82
+                arm = 2.0 if self._compact else 2.5
+                spark_c = QColor(pal['candle'])
+                spark_c.setAlpha(235 if is_dark else 210)
+                painter.setPen(QPen(spark_c, 1.1, Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(QPointF(sx - arm, sy), QPointF(sx + arm, sy))
+                painter.drawLine(QPointF(sx, sy - arm), QPointF(sx, sy + arm))
+                dot_c = QColor(pal['accentInk'])
+                dot_c.setAlpha(210)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(dot_c)
+                painter.drawEllipse(QPointF(sx, sy), 0.75, 0.75)
+        elif state in (SKIPPED, CANCELLED):
+            dash_c = QColor(pal['secondary'] if state == SKIPPED else pal['disabled'])
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(pal['ruleStrong']))
+            painter.drawRoundedRect(cap_rect, 1.0, 1.0)
+            painter.setPen(QPen(dash_c, 1.1))
+            painter.setBrush(QColor(pal['muted']))
+            painter.drawEllipse(bulb_center, rx, ry)
+            painter.setPen(QPen(dash_c, 1.55, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(
+                QPointF(bulb_center.x() - rx * 0.52, bulb_center.y()),
+                QPointF(bulb_center.x() + rx * 0.52, bulb_center.y()),
+            )
+        else:
+            # Pending/waiting: dim bulb with muted brass socket.
+            _paint_brass_socket(muted=True)
+            painter.setPen(QPen(QColor(pal['ruleStrong']), 1.2))
+            painter.setBrush(QColor(pal['muted']))
+            painter.drawEllipse(bulb_center, rx, ry)
+
     def _draw_status_glyph(
         self, painter: QPainter, center: QPointF, r: float, state: int, inverted: bool
     ) -> None:
@@ -1260,6 +1731,44 @@ class StepPanel(QWidget):
     def _paint_single_tile(
         self, painter: QPainter, cell: QRectF, radius: float, kind: str, *, hovered: bool
     ) -> None:
+        if _is_christmas():
+            pal = theme()
+            if kind == 'done':
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['pine']))
+            elif kind == 'active':
+                painter.setPen(QPen(QColor(pal['candle']), 1.2))
+                painter.setBrush(QColor(pal['candle']))
+            elif kind == 'resumed':
+                painter.setPen(QPen(QColor(pal['pine']), 1.1))
+                painter.setBrush(QColor(pal['paper']))
+            elif kind == 'failed':
+                painter.setPen(QPen(QColor(pal['accent']), 1.4, Qt.DashLine))
+                painter.setBrush(QColor(pal['paper']))
+            elif kind == 'cancelled':
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['disabled']))
+            else:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['rule']))
+            painter.drawRoundedRect(cell, radius, radius)
+
+            if kind == 'active' and cell.width() >= 6.0 and cell.height() >= 6.0:
+                core = QRectF(cell.center().x() - 1.5, cell.center().y() - 1.5, 3.0, 3.0)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['paper']))
+                painter.drawEllipse(core)
+            elif kind == 'resumed' and cell.width() >= 6.0:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(pal['pine']))
+                painter.drawEllipse(cell.center(), 1.3, 1.3)
+
+            if hovered and not self._compact:
+                painter.setPen(QPen(QColor(pal['ruleStrong']), 1.0))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRoundedRect(cell.adjusted(-1.0, -1.0, 1.0, 1.0), radius + 0.5, radius + 0.5)
+            return
+
         if kind == 'done':
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(color('ink')))

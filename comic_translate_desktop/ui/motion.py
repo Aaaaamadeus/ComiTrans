@@ -8,7 +8,9 @@ transitions, and monochrome shimmer bars.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
+from weakref import ref as weakref
 
 from PySide6.QtCore import (
     QAbstractAnimation,
@@ -31,13 +33,17 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPalette,
+    QPen,
     QPixmap,
+    QPolygonF,
     QRadialGradient,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -71,16 +77,73 @@ EMPHASIZED_DECELERATE = QEasingCurve(QEasingCurve.OutCubic)
 STANDARD = QEasingCurve(QEasingCurve.InOutCubic)
 
 _REDUCED_MOTION = False
+_MOTION_FROZEN = False
 _MOTION_CONTROLLER = None
+_MOTION_LISTENERS: list[tuple[weakref, str]] = []
+_ACTIVE_PULSE_WIDGETS: list[weakref] = []
+_UNFOCUSED_PAUSE_MS = 30_000
+
+
+def _notify_motion_listeners() -> None:
+    alive: list[tuple[weakref, str]] = []
+    for ref, method_name in _MOTION_LISTENERS:
+        obj = ref()
+        if obj is None:
+            continue
+        if isinstance(obj, QObject) and not isValid(obj):
+            continue
+        alive.append((ref, method_name))
+        cb = getattr(obj, method_name, None)
+        if callable(cb):
+            cb()
+    _MOTION_LISTENERS[:] = alive
+    _sync_active_pulses()
+
+
+def watch_motion_state(obj, method_name: str) -> None:
+    """Register a weakref-backed callback invoked when reduced-motion or freeze changes."""
+    for ref, name in _MOTION_LISTENERS:
+        if ref() is obj and name == method_name:
+            return
+    _MOTION_LISTENERS.append((weakref(obj), method_name))
 
 
 def set_reduced_motion(enabled: bool) -> None:
     global _REDUCED_MOTION
-    _REDUCED_MOTION = bool(enabled)
+    next_val = bool(enabled)
+    changed = next_val != _REDUCED_MOTION
+    _REDUCED_MOTION = next_val
+    if changed:
+        _notify_motion_listeners()
 
 
 def reduced_motion() -> bool:
     return _REDUCED_MOTION
+
+
+def _set_motion_frozen(frozen: bool) -> None:
+    global _MOTION_FROZEN
+    next_val = bool(frozen)
+    changed = next_val != _MOTION_FROZEN
+    _MOTION_FROZEN = next_val
+    if changed:
+        _notify_motion_listeners()
+
+
+def _motion_frozen() -> bool:
+    return _MOTION_FROZEN
+
+
+def _is_christmas() -> bool:
+    from .theme import theme
+
+    return theme().get('decor') == 'christmas'
+
+
+def _decor_allowed(widget: QWidget | None) -> bool:
+    from .theme import decor_suppressed
+
+    return _is_christmas() and not decor_suppressed(widget)
 
 
 def _theme_color(name: str) -> QColor:
@@ -89,10 +152,196 @@ def _theme_color(name: str) -> QColor:
     return QColor(color(name))
 
 
+def _mix_color(c1: QColor, c2: QColor, t: float) -> QColor:
+    a = max(0.0, min(1.0, float(t)))
+    return QColor(
+        int(round(c1.red() + (c2.red() - c1.red()) * a)),
+        int(round(c1.green() + (c2.green() - c1.green()) * a)),
+        int(round(c1.blue() + (c2.blue() - c1.blue()) * a)),
+        int(round(c1.alpha() + (c2.alpha() - c1.alpha()) * a)),
+    )
+
+
 def _with_alpha(c: QColor, alpha: int) -> QColor:
     out = QColor(c)
     out.setAlpha(max(0, min(255, int(alpha))))
     return out
+
+
+def pulse_color() -> QColor:
+    """Return the active status pulse token color (candle gold in Christmas skin)."""
+    return _theme_color('candle' if _is_christmas() else 'ink')
+
+
+@lru_cache(maxsize=24)
+def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
+    return QSvgRenderer(path_str)
+
+
+def _skin_svg_renderer(name: str, *, skin: str = 'christmas') -> QSvgRenderer | None:
+    from .theme import skin_icon_path, theme_name
+
+    path = skin_icon_path(name, mode=theme_name(), skin=skin, fallback=False)
+    if path is None:
+        return None
+    renderer = _cached_svg_renderer(str(path))
+    return renderer if renderer.isValid() else None
+
+
+def _paint_ribbon_bow(painter: QPainter, cx: float, cy: float, color: QColor, size: float = 12.0) -> None:
+    """Paint a crisp, legible two-loop ribbon bow with tails at the trailing end of a festive bar."""
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    renderer = _skin_svg_renderer('bow')
+    if renderer is not None:
+        half = size * 0.5
+        renderer.render(painter, QRectF(cx - half, cy - half, size, size))
+        painter.restore()
+        return
+
+    from .theme import theme_name
+
+    dark = theme_name() == 'dark'
+    outline = _theme_color('paper' if dark else 'ink')
+    accent_ink = _theme_color('accentInk')
+    half = size * 0.5
+    loop_w = half * 0.96
+    loop_h = half * 0.68
+
+    # Swallowtail ribbon tails hanging slightly below the knot
+    painter.setPen(QPen(outline, max(0.85, size * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(color)
+    for sign in (-1.0, 1.0):
+        tail = QPolygonF([
+            QPointF(cx, cy + half * 0.08),
+            QPointF(cx + sign * loop_w * 0.72, cy + half * 0.96),
+            QPointF(cx + sign * loop_w * 0.34, cy + half * 0.84),
+            QPointF(cx + sign * loop_w * 0.16, cy + half * 1.02),
+        ])
+        painter.drawPolygon(tail)
+
+    # Plump double ribbon loops with crisp outline
+    for sign in (-1.0, 1.0):
+        loop = QPainterPath()
+        loop.moveTo(cx, cy)
+        loop.cubicTo(
+            cx + sign * loop_w * 0.34, cy - loop_h * 1.18,
+            cx + sign * loop_w * 1.14, cy - loop_h * 0.72,
+            cx + sign * loop_w, cy,
+        )
+        loop.cubicTo(
+            cx + sign * loop_w * 1.12, cy + loop_h * 0.74,
+            cx + sign * loop_w * 0.34, cy + loop_h * 0.92,
+            cx, cy,
+        )
+        painter.drawPath(loop)
+
+    # Tiny highlight creases inside loops
+    painter.setPen(QPen(_with_alpha(accent_ink, 170), max(0.75, size * 0.065), Qt.SolidLine, Qt.RoundCap))
+    painter.drawLine(QPointF(cx - loop_w * 0.58, cy - loop_h * 0.12), QPointF(cx - loop_w * 0.25, cy + loop_h * 0.05))
+    painter.drawLine(QPointF(cx + loop_w * 0.58, cy - loop_h * 0.12), QPointF(cx + loop_w * 0.25, cy + loop_h * 0.05))
+
+    # Crisp knot at center
+    knot_r = max(1.6, size * 0.14)
+    painter.setPen(QPen(outline, max(0.8, size * 0.075), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(color)
+    painter.drawRoundedRect(QRectF(cx - knot_r, cy - knot_r, knot_r * 2.0, knot_r * 2.0), 1.0, 1.0)
+    painter.restore()
+
+
+def _paint_primary_ribbon_fold(painter: QPainter, r: QRectF, btn: QAbstractButton | None = None) -> None:
+    """Paint a crisp miniature tilted Santa hat in the top-left inside corner of primary buttons."""
+    if r.width() < 34.0 or r.height() < 18.0:
+        return
+    from .theme import theme_name
+
+    dark = theme_name() == 'dark'
+    candle = _theme_color('candle')
+    accent = _theme_color('accent')
+    accent_line = _theme_color('accentLine')
+    accent_ink = _theme_color('accentInk')
+    accent_hover = _theme_color('accentHover')
+    paper = _theme_color('paper')
+    ink = _theme_color('ink')
+
+    # Keep the hat cleanly tucked in the top-left corner so it never covers button text.
+    hat_sz = min(18.0, max(13.5, r.height() * 0.48))
+    if btn is not None and isValid(btn):
+        label_text = btn.text().strip()
+        if label_text:
+            text_w = QFontMetricsF(btn.font()).horizontalAdvance(label_text)
+            if not btn.icon().isNull():
+                text_w += float(btn.iconSize().width()) + 4.0
+            left_gutter = max(0.0, (r.width() - text_w) * 0.5)
+            # Visible hat fills ~77% of its SVG box (with ~22% top padding); stay clear of glyphs.
+            max_clear = max(13.0, left_gutter + 2.5)
+            hat_sz = min(hat_sz, max_clear)
+
+    x0 = r.left() + 1.0
+    y0 = r.top() - min(1.8, hat_sz * 0.11)
+    hat_rect = QRectF(x0, y0, hat_sz, hat_sz)
+    sparkle_tone = candle if dark else _mix_color(candle, accent_ink, 0.58)
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    # Subtle contrast halo behind the miniature hat so it pops cleanly against the crimson button fill.
+    cushion_col = _with_alpha(paper if dark else accent_hover, 145 if dark else 155)
+    cushion = QRadialGradient(hat_rect.center() + QPointF(0.4, 0.8), hat_sz * 0.56)
+    cushion.setColorAt(0.0, cushion_col)
+    cushion.setColorAt(0.7, _with_alpha(cushion_col, int(cushion_col.alpha() * 0.45)))
+    cushion.setColorAt(1.0, _with_alpha(cushion_col, 0))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(cushion)
+    painter.drawEllipse(hat_rect.center() + QPointF(0.4, 0.8), hat_sz * 0.56, hat_sz * 0.48)
+
+    # Render crisp tilted Santa hat from skin SVG (or palette-token fallback).
+    painter.save()
+    painter.translate(hat_rect.center())
+    painter.rotate(-16.0)
+    local = QRectF(-hat_sz * 0.5, -hat_sz * 0.5, hat_sz, hat_sz)
+    renderer = _skin_svg_renderer('santa-hat')
+    if renderer is not None:
+        renderer.render(painter, local)
+    else:
+        sx = hat_sz / 24.0
+        outline = accent_line if dark else ink
+        fur = accent_ink if dark else paper
+        brim_stroke = paper if dark else ink
+
+        def pt(x: float, y: float) -> QPointF:
+            return QPointF(-hat_sz * 0.5 + x * sx, -hat_sz * 0.5 + y * sx)
+
+        cone = QPainterPath()
+        cone.moveTo(pt(4.6, 15.4))
+        cone.cubicTo(pt(5.4, 9.6), pt(8.8, 5.2), pt(13.0, 5.4))
+        cone.cubicTo(pt(16.0, 5.5), pt(18.2, 7.8), pt(19.4, 11.4))
+        cone.lineTo(pt(16.3, 12.4))
+        cone.cubicTo(pt(15.5, 10.5), pt(14.3, 9.7), pt(13.1, 10.1))
+        cone.cubicTo(pt(14.7, 11.8), pt(15.8, 13.6), pt(16.2, 15.4))
+        cone.closeSubpath()
+        painter.setBrush(accent)
+        painter.setPen(QPen(outline, max(0.9, 1.4 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(cone)
+        painter.setBrush(fur)
+        painter.setPen(QPen(brim_stroke, max(0.8, 1.2 * sx), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawEllipse(pt(19.3, 13.2), 2.5 * sx, 2.5 * sx)
+        painter.drawRoundedRect(QRectF(pt(3.2, 15.0), pt(17.4, 19.4)), 2.2 * sx, 2.2 * sx)
+    painter.restore()
+
+    # Tiny candle-gold sparkle dot near the pom-pom tip.
+    sp_x = min(r.right() - 3.0, hat_rect.right() - 0.5)
+    sp_y = max(r.top() + 3.0, hat_rect.top() + hat_sz * 0.30)
+    painter.setPen(QPen(_with_alpha(sparkle_tone, 210), 0.9, Qt.SolidLine, Qt.RoundCap))
+    painter.drawLine(QPointF(sp_x - 2.0, sp_y), QPointF(sp_x + 2.0, sp_y))
+    painter.drawLine(QPointF(sp_x, sp_y - 2.0), QPointF(sp_x, sp_y + 2.0))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(_with_alpha(accent_ink, 230))
+    painter.drawEllipse(QPointF(sp_x, sp_y), 0.9, 0.9)
+    painter.restore()
 
 
 def _button_is_dark_filled(btn: QAbstractButton) -> bool:
@@ -205,16 +454,91 @@ def fade_out(
     return anim
 
 
+class _CandlePulseOverlay(QWidget):
+    """Mouse-transparent candle-gold dot accent drawn over active status dots in Christmas skin."""
+
+    def __init__(self, target: QWidget) -> None:
+        self._target = target
+        super().__init__(target)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setGeometry(target.rect())
+        self.show()
+
+    def paintEvent(self, event) -> None:
+        if not _is_christmas() or not isValid(self._target):
+            return
+        r = QRectF(self.rect())
+        if r.width() <= 1.0 or r.height() <= 1.0:
+            return
+        candle = _theme_color('candle')
+        highlight = _theme_color('accentInk')
+        cx, cy = r.center().x(), r.center().y()
+        rad = min(r.width(), r.height()) * 0.5
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        grad = QRadialGradient(QPointF(cx - rad * 0.2, cy - rad * 0.2), max(1.0, rad))
+        grad.setColorAt(0.0, _mix_color(candle, highlight, 0.45))
+        grad.setColorAt(0.65, candle)
+        grad.setColorAt(1.0, _with_alpha(candle, 235))
+        p.setBrush(grad)
+        p.drawEllipse(QPointF(cx, cy), rad, rad)
+        p.end()
+
+
+def _sync_active_pulses() -> None:
+    alive: list[weakref] = []
+    for ref in _ACTIVE_PULSE_WIDGETS:
+        widget = ref()
+        if widget is None or not isValid(widget):
+            continue
+        if not getattr(widget, '_motion_pulse_active', False):
+            continue
+        alive.append(ref)
+        duration = int(getattr(widget, '_motion_pulse_duration', 1200))
+        set_pulse(widget, True, duration=duration)
+    _ACTIVE_PULSE_WIDGETS[:] = alive
+
+
 def set_pulse(widget: QWidget | None, active: bool, duration: int = 1200) -> None:
-    """Gentle monochrome breathing pulse on a small indicator widget."""
+    """Gentle breathing pulse on a small indicator widget (candle gold in Christmas skin)."""
     if widget is None or not isValid(widget):
         return
     existing = getattr(widget, '_motion_pulse_anim', None)
     if existing is not None and isValid(existing):
         existing.stop()
     widget._motion_pulse_anim = None
+    widget._motion_pulse_active = bool(active)
+    widget._motion_pulse_duration = max(400, int(duration))
 
-    if not active or _REDUCED_MOTION:
+    candle_ov = getattr(widget, '_motion_candle_overlay', None)
+    if not active:
+        if candle_ov is not None and isValid(candle_ov):
+            candle_ov.hide()
+            candle_ov.deleteLater()
+        widget._motion_candle_overlay = None
+        if widget.graphicsEffect() is not None:
+            widget.setGraphicsEffect(None)
+        return
+
+    if not any(ref() is widget for ref in _ACTIVE_PULSE_WIDGETS):
+        _ACTIVE_PULSE_WIDGETS.append(weakref(widget))
+
+    if _is_christmas():
+        if candle_ov is None or not isValid(candle_ov):
+            candle_ov = _CandlePulseOverlay(widget)
+            widget._motion_candle_overlay = candle_ov
+        else:
+            candle_ov.setGeometry(widget.rect())
+            candle_ov.show()
+            candle_ov.update()
+    elif candle_ov is not None and isValid(candle_ov):
+        candle_ov.hide()
+        candle_ov.deleteLater()
+        widget._motion_candle_overlay = None
+
+    if _REDUCED_MOTION or _MOTION_FROZEN:
         if widget.graphicsEffect() is not None:
             widget.setGraphicsEffect(None)
         return
@@ -256,6 +580,7 @@ class _RippleOverlay(QWidget):
 
         super().__init__(target)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(target.rect())
 
         self._clock = QElapsedTimer()
@@ -354,11 +679,19 @@ class _RippleOverlay(QWidget):
             self._timer.stop()
         self.update()
 
+    def _shows_ribbon_fold(self) -> bool:
+        if not isValid(self._target) or not _decor_allowed(self._target):
+            return False
+        return str(self._target.property('role') or '') == 'primary' and self._target.isEnabled()
+
     def paintEvent(self, event) -> None:
         # Qt can request paint before the Python animation state is available.
         if getattr(self, '_timer', None) is None:
             return
-        if not isValid(self._target) or (self._hover_alpha <= 0.004 and not self._ripples):
+        if not isValid(self._target):
+            return
+        show_fold = self._shows_ribbon_fold()
+        if not show_fold and self._hover_alpha <= 0.004 and not self._ripples:
             return
         r = QRectF(self.rect())
         if r.width() <= 2 or r.height() <= 2:
@@ -372,7 +705,9 @@ class _RippleOverlay(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
 
         radius = 8.0
-        if role in ('pill', 'toggle'):
+        if role == 'primary':
+            radius = min(r.height() * 0.45, 14.0)
+        elif role in ('pill', 'toggle'):
             radius = min(r.height() / 2.0, 14.0)
         elif role == 'nav':
             radius = 4.0
@@ -380,6 +715,9 @@ class _RippleOverlay(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(r, radius, radius)
         p.setClipPath(clip)
+
+        if show_fold:
+            _paint_primary_ribbon_fold(p, r, self._target)
 
         # Hover state veil (Material 3 surface tint, strictly monochrome)
         if self._hover_alpha > 0.004:
@@ -430,6 +768,7 @@ class _FocusLineOverlay(QWidget):
 
         super().__init__(target)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(target.rect())
 
         self._clock = QElapsedTimer()
@@ -567,6 +906,32 @@ class _MaterialMotionController(QObject):
     """Hooks buttons, inputs & combo popups lazily with zero form boilerplate."""
 
     _INPUT_TYPES = (QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        from .theme import theme_changed
+
+        theme_changed.changed.connect(self._on_theme_changed)
+
+    def _on_theme_changed(self, _mode: str) -> None:
+        _sync_active_pulses()
+        if not _is_christmas():
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        for widget in app.allWidgets():
+            if (
+                isinstance(widget, QAbstractButton)
+                and isValid(widget)
+                and widget.isVisible()
+                and widget.isEnabled()
+                and str(widget.property('role') or '') == 'primary'
+                and _decor_allowed(widget)
+            ):
+                ov = self._overlay_for_button(widget, create=True)
+                if ov is not None:
+                    ov.update()
 
     def _polish_combo(self, combo: QComboBox) -> None:
         if not isValid(combo) or getattr(combo, '_motion_combo_polished', False):
@@ -723,6 +1088,15 @@ class _MaterialMotionController(QObject):
                 ov = self._overlay_for_button(watched, create=False)
                 if ov is not None:
                     ov.setGeometry(watched.rect())
+            elif etype in (QEvent.Show, QEvent.EnabledChange):
+                if _decor_allowed(watched) and str(watched.property('role') or '') == 'primary' and watched.isEnabled():
+                    ov = self._overlay_for_button(watched, create=True)
+                    if ov is not None:
+                        ov.update()
+                else:
+                    ov = self._overlay_for_button(watched, create=False)
+                    if ov is not None:
+                        ov.update()
 
         elif isinstance(watched, self._INPUT_TYPES):
             if etype == QEvent.FocusIn:
@@ -765,6 +1139,7 @@ class SlidingNavUnderline(QWidget):
         super().__init__(parent)
         self._buttons = [b for b in buttons if b is not None]
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(parent.rect())
 
         self._cur_x = 0.0
@@ -896,12 +1271,25 @@ class SlidingNavUnderline(QWidget):
         r = self._active_rect()
         if r is None or self._cur_w <= 1.0:
             return
+        christmas = _is_christmas()
+        accent_line = _theme_color('accentLine')
+        thickness = 3.0 if christmas else 2.0
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setPen(Qt.NoPen)
-        p.setBrush(_theme_color('ink'))
-        y = float(r.bottom()) - 1.5
-        p.drawRoundedRect(QRectF(self._cur_x + 2.0, y, max(4.0, self._cur_w - 4.0), 2.0), 1.0, 1.0)
+        p.setBrush(accent_line)
+        y = min(float(self.height()) - thickness, float(r.bottom()) - (thickness - 0.5))
+        rx = self._cur_x + 2.0
+        rw = max(4.0, self._cur_w - (15.0 if christmas else 4.0))
+        p.drawRoundedRect(QRectF(rx, y, rw, thickness), thickness * 0.5, thickness * 0.5)
+        if christmas:
+            accent_ink = _theme_color('accentInk')
+            p.setPen(QPen(_with_alpha(accent_ink, 72), 0.75, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(rx + 2.0, y + 0.6), QPointF(rx + rw - 2.0, y + 0.6))
+            bow_size = 12.0
+            bow_x = min(float(self.width()) - bow_size * 0.5 - 0.5, rx + rw + 4.5)
+            bow_y = min(float(self.height()) - bow_size * 0.5 - 0.5, max(bow_size * 0.5, y + thickness * 0.5 - 1.0))
+            _paint_ribbon_bow(p, bow_x, bow_y, accent_line, size=bow_size)
         p.end()
 
 
@@ -912,6 +1300,7 @@ class _SlidingTabIndicator(QWidget):
         super().__init__(tab_bar)
         self._bar = tab_bar
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(tab_bar.rect())
 
         self._cur_x = 0.0
@@ -1006,12 +1395,25 @@ class _SlidingTabIndicator(QWidget):
         if not isValid(self._bar) or self._bar.currentIndex() < 0 or self._cur_w <= 1.0:
             return
         rect = self._bar.tabRect(self._bar.currentIndex())
+        christmas = _decor_allowed(self._bar)
+        accent_line = _theme_color('accentLine')
+        thickness = 3.0 if christmas else 2.0
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setPen(Qt.NoPen)
-        p.setBrush(_theme_color('ink'))
-        y = float(rect.bottom()) - 1.5
-        p.drawRoundedRect(QRectF(self._cur_x + 2.0, y, max(4.0, self._cur_w - 4.0), 2.0), 1.0, 1.0)
+        p.setBrush(accent_line)
+        y = min(float(self.height()) - thickness, float(rect.bottom()) - (thickness - 0.5))
+        rx = self._cur_x + 2.0
+        rw = max(4.0, self._cur_w - (14.0 if christmas else 4.0))
+        p.drawRoundedRect(QRectF(rx, y, rw, thickness), thickness * 0.5, thickness * 0.5)
+        if christmas:
+            accent_ink = _theme_color('accentInk')
+            p.setPen(QPen(_with_alpha(accent_ink, 72), 0.75, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(rx + 2.0, y + 0.6), QPointF(rx + rw - 2.0, y + 0.6))
+            bow_size = 11.0
+            bow_x = min(float(self.width()) - bow_size * 0.5 - 0.5, rx + rw + 4.0)
+            bow_y = min(float(self.height()) - bow_size * 0.5 - 0.8, max(bow_size * 0.5, y + thickness * 0.5 - 2.0))
+            _paint_ribbon_bow(p, bow_x, bow_y, accent_line, size=bow_size)
         p.end()
 
 
@@ -1371,6 +1773,7 @@ class _ListSelectionRail(QWidget):
         self._list = lst
         self._vp = vp
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(vp.rect())
 
         self._cur_top = 0.0
@@ -1536,7 +1939,7 @@ class _ListSelectionRail(QWidget):
         if self._has_rail and self._cur_h > 6.0:
             inset = min(7.0, self._cur_h * 0.24)
             rail = QRectF(3.0, self._cur_top + inset, 3.0, max(6.0, self._cur_h - 2.0 * inset))
-            p.setBrush(ink)
+            p.setBrush(_theme_color('accentLine'))
             p.drawRoundedRect(rail, 1.5, 1.5)
         p.end()
 
@@ -1564,6 +1967,7 @@ class StatusShimmerOverlay(QWidget):
         super().__init__(pill)
         self._pill = pill
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(pill.rect())
         self._active = False
 
@@ -1573,11 +1977,17 @@ class StatusShimmerOverlay(QWidget):
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
         pill.installEventFilter(self)
+        watch_motion_state(self, '_on_motion_state_changed')
         self.hide()
+
+    def _on_motion_state_changed(self) -> None:
+        if not isValid(self):
+            return
+        self.set_active(self._active)
 
     def set_active(self, active: bool) -> None:
         self._active = bool(active)
-        if not self._active or _REDUCED_MOTION:
+        if not self._active or _REDUCED_MOTION or _MOTION_FROZEN:
             self._timer.stop()
             self.hide()
             return
@@ -1594,7 +2004,7 @@ class StatusShimmerOverlay(QWidget):
         etype = event.type()
         if etype == QEvent.Resize:
             self.setGeometry(self._pill.rect())
-        elif etype == QEvent.Show and self._active and not _REDUCED_MOTION:
+        elif etype == QEvent.Show and self._active and not _REDUCED_MOTION and not _MOTION_FROZEN:
             if not self._timer.isActive():
                 self._clock.restart()
                 self._timer.start()
@@ -1609,7 +2019,7 @@ class StatusShimmerOverlay(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:
-        if not self._active or _REDUCED_MOTION:
+        if not self._active or _REDUCED_MOTION or _MOTION_FROZEN:
             return
         r = QRectF(self.rect())
         if r.width() <= 8 or r.height() <= 4:
@@ -1621,8 +2031,8 @@ class StatusShimmerOverlay(QWidget):
         band_w = max(24.0, r.width() * 0.42)
         cx = -band_w * 0.6 + (r.width() + band_w * 1.2) * sweep_t
 
-        ink = _theme_color('ink')
-        peak = 24 if ink.lightness() < 128 else 32
+        sheen = _theme_color('candle' if _is_christmas() else 'ink')
+        peak = 24 if sheen.lightness() < 128 else 32
         peak = int(round(peak * alpha_fade))
         if peak <= 1:
             return
@@ -1634,32 +2044,104 @@ class StatusShimmerOverlay(QWidget):
         p.setClipPath(clip)
 
         grad = QLinearGradient(cx - band_w * 0.5, 0.0, cx + band_w * 0.5, r.height())
-        grad.setColorAt(0.0, _with_alpha(ink, 0))
-        grad.setColorAt(0.5, _with_alpha(ink, peak))
-        grad.setColorAt(1.0, _with_alpha(ink, 0))
+        grad.setColorAt(0.0, _with_alpha(sheen, 0))
+        grad.setColorAt(0.5, _with_alpha(sheen, peak))
+        grad.setColorAt(1.0, _with_alpha(sheen, 0))
         p.fillRect(r, grad)
         p.end()
 
 
 class MonochromeShimmerBar(QProgressBar):
-    """Gemini-style dual-segment 60fps monochrome indeterminate progress bar."""
+    """Gemini-style dual-segment shimmer bar, with candy-cane 45° stripe mode for Christmas skin."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    _STRIPE_PERIOD_MS = 1600.0
+
+    def __init__(self, parent: QWidget | None = None, *, stripe: bool | None = None) -> None:
         super().__init__(parent)
         self.setTextVisible(False)
+        self._stripe_mode: bool | None = None if stripe is None else bool(stripe)
         self._display_frac = 0.0
+        self._window_minimized = False
+        self._unfocused_paused = False
+        self._watched_window: QWidget | None = None
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
+        self._unfocus_timer = QTimer(self)
+        self._unfocus_timer.setSingleShot(True)
+        self._unfocus_timer.timeout.connect(self._on_unfocus_timeout)
+        watch_motion_state(self, '_on_motion_state_changed')
+
+    def set_stripe_mode(self, enabled: bool | None) -> None:
+        self._stripe_mode = None if enabled is None else bool(enabled)
+        self._sync_timer()
+        self.update()
+
+    def is_stripe_mode(self) -> bool:
+        if self._stripe_mode is not None:
+            return self._stripe_mode
+        return _is_christmas()
+
+    def _on_motion_state_changed(self) -> None:
+        if not isValid(self):
+            return
+        self._sync_timer()
+        self.update()
+
+    def _attach_window_filter(self) -> None:
+        win = self.window()
+        if win is self._watched_window:
+            return
+        if self._watched_window is not None and isValid(self._watched_window):
+            self._watched_window.removeEventFilter(self)
+        self._watched_window = win if (win is not None and isValid(win)) else None
+        if self._watched_window is not None:
+            self._watched_window.installEventFilter(self)
+            self._window_minimized = bool(self._watched_window.windowState() & Qt.WindowMinimized)
+
+    def _on_unfocus_timeout(self) -> None:
+        if not isValid(self):
+            return
+        self._unfocused_paused = True
+        self._sync_timer()
+
+    def eventFilter(self, watched: QObject | None, event: QEvent) -> bool:
+        if watched is not None and watched is self._watched_window and isValid(self):
+            etype = event.type()
+            if etype == QEvent.WindowStateChange:
+                self._window_minimized = bool(watched.windowState() & Qt.WindowMinimized)
+                if self._window_minimized:
+                    self._unfocus_timer.stop()
+                self._sync_timer()
+            elif etype == QEvent.WindowDeactivate:
+                if (
+                    self.isVisible()
+                    and self._is_indeterminate()
+                    and not _REDUCED_MOTION
+                    and not _MOTION_FROZEN
+                    and not self._window_minimized
+                ):
+                    self._unfocus_timer.start(_UNFOCUSED_PAUSE_MS)
+            elif etype == QEvent.WindowActivate:
+                self._unfocus_timer.stop()
+                if self._unfocused_paused:
+                    self._unfocused_paused = False
+                    self._sync_timer()
+        return super().eventFilter(watched, event)
 
     def _is_indeterminate(self) -> bool:
         return self.minimum() == 0 and self.maximum() == 0
 
+    def _is_static_indeterminate(self) -> bool:
+        return _REDUCED_MOTION or _MOTION_FROZEN or self._window_minimized or self._unfocused_paused
+
     def _sync_timer(self) -> None:
-        if _REDUCED_MOTION or not self.isVisible():
+        if not self.isVisible() or self._is_static_indeterminate():
             self._timer.stop()
+            if _REDUCED_MOTION or _MOTION_FROZEN or not self.isVisible():
+                self._unfocus_timer.stop()
             return
         if self._is_indeterminate():
             if not self._timer.isActive():
@@ -1682,7 +2164,7 @@ class MonochromeShimmerBar(QProgressBar):
 
     def setValue(self, value: int) -> None:
         super().setValue(value)
-        if _REDUCED_MOTION:
+        if _REDUCED_MOTION or _MOTION_FROZEN:
             span = max(1, self.maximum() - self.minimum())
             self._display_frac = max(0.0, min(1.0, (value - self.minimum()) / float(span)))
         self._sync_timer()
@@ -1690,14 +2172,16 @@ class MonochromeShimmerBar(QProgressBar):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self._attach_window_filter()
         self._sync_timer()
 
     def hideEvent(self, event) -> None:
         self._timer.stop()
+        self._unfocus_timer.stop()
         super().hideEvent(event)
 
     def _tick(self) -> None:
-        if not isValid(self) or not self.isVisible():
+        if not isValid(self) or not self.isVisible() or self._is_static_indeterminate():
             self._timer.stop()
             return
         if not self._is_indeterminate():
@@ -1709,16 +2193,56 @@ class MonochromeShimmerBar(QProgressBar):
                 self._timer.stop()
         self.update()
 
+    def _paint_candy_cane(self, p: QPainter, track: QRectF, rad: float) -> None:
+        accent = _theme_color('accent')
+        accent_ink = _theme_color('accentInk')
+        clip = QPainterPath()
+        clip.addRoundedRect(track, rad, rad)
+        p.save()
+        p.setClipPath(clip)
+        p.setPen(Qt.NoPen)
+        p.setBrush(_with_alpha(accent_ink, 235))
+        p.drawRect(track)
+
+        h = track.height()
+        cycle = max(12.0, h * 3.0)
+        stripe_w = cycle * 0.5
+        if self._is_static_indeterminate():
+            phase = 0.0
+        else:
+            phase = (float(self._clock.elapsed()) % self._STRIPE_PERIOD_MS) / self._STRIPE_PERIOD_MS
+        offset = phase * cycle
+
+        p.setBrush(accent)
+        x = track.left() - h - cycle + offset
+        end_x = track.right() + cycle
+        y0 = track.top()
+        y1 = track.bottom()
+        while x < end_x:
+            poly = QPolygonF([
+                QPointF(x, y1),
+                QPointF(x + h, y0),
+                QPointF(x + h + stripe_w, y0),
+                QPointF(x + stripe_w, y1),
+            ])
+            p.drawPolygon(poly)
+            x += cycle
+        p.restore()
+        p.setPen(QPen(_with_alpha(accent, 95), 0.75))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(track.adjusted(0.35, 0.35, -0.35, -0.35), rad, rad)
+
     def paintEvent(self, event) -> None:
         r = QRectF(self.rect())
         if r.width() <= 2 or r.height() <= 1:
             return
-        h = min(r.height(), 4.0)
+        stripe = self.is_stripe_mode()
+        h = min(r.height(), 6.0 if stripe else 4.0)
         y = r.center().y() - h * 0.5
         track = QRectF(r.left(), y, r.width(), h)
         rad = h * 0.5
 
-        ink = _theme_color('ink')
+        ink = _theme_color('accent' if stripe else 'ink')
         rule = _theme_color('rule')
 
         p = QPainter(self)
@@ -1735,7 +2259,12 @@ class MonochromeShimmerBar(QProgressBar):
             p.end()
             return
 
-        if _REDUCED_MOTION:
+        if stripe:
+            self._paint_candy_cane(p, track, rad)
+            p.end()
+            return
+
+        if self._is_static_indeterminate():
             p.setBrush(_with_alpha(ink, 190))
             seg_w = track.width() * 0.35
             p.drawRoundedRect(QRectF(track.left() + (track.width() - seg_w) * 0.5, y, seg_w, h), rad, rad)

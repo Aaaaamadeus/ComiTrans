@@ -88,6 +88,27 @@ ADVANCED_LIMITS = {
     "max_workers": (1, 16, 4),
     "pdf_dpi": (96, 400, 200),
 }
+SEASONAL_SKIN_MODES = ("auto", "on", "off")
+_NULLABLE_CONFIG_KEYS = frozenset({"ui_skin_dismissed_season", "ui_skin_notice_season"})
+
+
+def normalize_seasonal_skin(value: Any) -> str:
+    """Normalize seasonal skin preference to 'auto' | 'on' | 'off'."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    text = str(value or "").strip().lower()
+    return text if text in SEASONAL_SKIN_MODES else "auto"
+
+
+def normalize_season_year(value: Any) -> int | None:
+    """Normalize a stored seasonal year marker to an int year or None."""
+    if value in (None, "", "none", "None") or isinstance(value, bool):
+        return None
+    try:
+        year = int(value)
+    except (TypeError, ValueError):
+        return None
+    return year if 1970 <= year <= 9999 else None
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -243,6 +264,10 @@ def load_ai_config() -> dict[str, Any]:
         "ui_language_selected": bool(raw.get("ui_language_selected", False)),
         "ui_theme": ui_theme,
         "ui_reduced_motion": bool(raw.get("ui_reduced_motion", False)),
+        "ui_seasonal_skin": normalize_seasonal_skin(raw.get("ui_seasonal_skin", "auto")),
+        "ui_snowfall": bool(raw.get("ui_snowfall", True)),
+        "ui_skin_dismissed_season": normalize_season_year(raw.get("ui_skin_dismissed_season")),
+        "ui_skin_notice_season": normalize_season_year(raw.get("ui_skin_notice_season")),
         "api_key": _clean_text(raw.get("api_key")),
         "api_base_url": _clean_text(raw.get("api_base_url")),
         "translation_model": _clean_text(raw.get("translation_model")) or "gemini-2.5-flash",
@@ -301,7 +326,11 @@ def save_ai_config(updates: dict[str, Any]) -> dict[str, Any]:
     for key, value in updates.items():
         if key in ("temperature", "thinking_level", "disable_thinking"):
             continue
-        if value is not None:
+        if key == "ui_seasonal_skin" and value is not None:
+            raw[key] = normalize_seasonal_skin(value)
+        elif key in _NULLABLE_CONFIG_KEYS:
+            raw[key] = normalize_season_year(value)
+        elif value is not None:
             raw[key] = value
     defaults = {'detector_model': SPLIT_PATH, **MODEL_DEFAULTS,
                 'korean_ocr_model': 'ppocr/korean_PP-OCRv5_rec_mobile.onnx',

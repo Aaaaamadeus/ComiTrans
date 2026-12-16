@@ -3,21 +3,66 @@ from ..i18n import tr
 
 from pathlib import Path
 from functools import lru_cache
+import math
 import time
-from PySide6.QtCore import Qt, QElapsedTimer, QRectF, QPointF, QSize, QTimer, Signal, QEvent
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QImageReader, QRegion, QPolygonF
+from PySide6.QtCore import Qt, QElapsedTimer, QRect, QRectF, QPointF, QSize, QTimer, Signal, QEvent
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QImageReader, QRadialGradient, QRegion, QPolygonF
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QScrollArea, QStackedLayout, QPushButton, QSizePolicy, QProgressBar
+from shiboken6 import isValid
 from ..pdf_utils import render_pdf_preview
 from ..cbz import render_cbz_preview
 from ..config import ICON_PATH
 from .halftone import COMPACT_BREAKPOINT, draw_corner_tones, draw_tone
-from .theme import color, display_font, theme_name, ui_font
+from .manga_components import (
+    draw_christmas_tree_mini,
+    draw_gift_box_mini,
+    draw_holly_sprig,
+    draw_santa_hat,
+    draw_skin_svg,
+    draw_snow_halftone,
+    draw_snowflake_mark,
+)
+from .theme import (
+    active_skin,
+    color,
+    connect_theme_changed,
+    decor_suppressed,
+    display_font,
+    festive_bulb_colors,
+    normalize_skin,
+    skin_asset_path,
+    theme,
+    theme_name,
+    ui_font,
+)
 from .motion import MonochromeShimmerBar, fade_in, reduced_motion
 
 
-@lru_cache(maxsize=4)
-def studio_illustration(asset_name):
-    return QPixmap(str(ICON_PATH.parent / 'ui' / 'illustrations' / asset_name))
+_SKIN_ILLUSTRATIONS = {
+    'christmas': {
+        'studio-import-v1.png': 'xmas-import-v1.png',
+        'studio-editor-v1.png': 'xmas-editor-v1.png',
+    },
+}
+
+
+@lru_cache(maxsize=12)
+def _load_illustration_pixmap(path_str: str) -> QPixmap:
+    return QPixmap(path_str)
+
+
+def studio_illustration_path(asset_name: str, *, skin: str | None = None) -> Path:
+    skin_key = active_skin() if skin is None else normalize_skin(skin)
+    if skin_key:
+        mapped = _SKIN_ILLUSTRATIONS.get(skin_key, {}).get(asset_name, asset_name)
+        candidate = skin_asset_path('illustrations', mapped, skin=skin_key)
+        if candidate is not None:
+            return candidate
+    return ICON_PATH.parent / 'ui' / 'illustrations' / asset_name
+
+
+def studio_illustration(asset_name: str, *, skin: str | None = None) -> QPixmap:
+    return _load_illustration_pixmap(str(studio_illustration_path(asset_name, skin=skin)))
 
 
 class MangaIllustration(QWidget):
@@ -26,13 +71,32 @@ class MangaIllustration(QWidget):
         super().__init__(parent)
         self.setFixedSize(240, 168)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._pixmap = studio_illustration(asset_name)
+        self._asset_name = asset_name
+        self._using_skin_art = False
+        self._pixmap = QPixmap()
+        self._reload_pixmap()
+        connect_theme_changed(self, self._on_theme_changed)
+
+    def _reload_pixmap(self):
+        skin_key = active_skin()
+        skin_file = None
+        if skin_key:
+            mapped = _SKIN_ILLUSTRATIONS.get(skin_key, {}).get(self._asset_name, self._asset_name)
+            skin_file = skin_asset_path('illustrations', mapped, skin=skin_key)
+        self._using_skin_art = skin_file is not None
+        self._pixmap = studio_illustration(self._asset_name)
+
+    def _on_theme_changed(self, _mode):
+        if not isValid(self):
+            return
+        self._reload_pixmap()
+        self.update()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         if not self._pixmap.isNull():
-            if theme_name() == 'dark':
+            if theme_name() == 'dark' and not self._using_skin_art:
                 # The line art is ink on transparency; give it a paper card to sit on.
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor('#F2F1EC'))
@@ -66,13 +130,376 @@ class MangaIllustration(QWidget):
         p.end()
 
 
+def _draw_pine_bough_arc(
+    painter: QPainter,
+    path: QPainterPath,
+    pal: dict,
+    *,
+    needle_len: float = 7.5,
+    step: float = 6.5,
+    opacity: float = 1.0,
+) -> None:
+    """Paint a curved evergreen pine branch with layered needles and tiny frost tips."""
+    total_len = path.length()
+    if total_len < 6.0:
+        return
+    dark = theme_name() == 'dark'
+    pine = QColor(pal['pine'])
+    pine.setAlpha(int(round((225 if dark else 235) * opacity)))
+    frost = QColor(pal['snow'])
+    frost.setAlpha(int(round((140 if dark else 175) * opacity)))
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setPen(QPen(pine, 2.0, Qt.SolidLine, Qt.RoundCap))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawPath(path)
+
+    dist = 3.0
+    idx = 0
+    while dist <= total_len - 2.0:
+        pct = path.percentAtLength(dist)
+        pt = path.pointAtPercent(pct)
+        taper = 1.0 - 0.42 * (dist / total_len)
+        nlen = max(3.0, needle_len * taper)
+        tangent = -math.radians(path.angleAtPercent(pct))
+        painter.setPen(QPen(pine, 1.35, Qt.SolidLine, Qt.RoundCap))
+        for sign in (-1.0, 1.0):
+            ang = tangent + sign * 0.72
+            tip = QPointF(pt.x() + math.cos(ang) * nlen, pt.y() + math.sin(ang) * nlen)
+            painter.drawLine(pt, tip)
+            if idx % 3 == 0:
+                painter.setPen(QPen(frost, 1.0, Qt.SolidLine, Qt.RoundCap))
+                mid = QPointF(pt.x() + math.cos(ang) * (nlen * 0.55), pt.y() + math.sin(ang) * (nlen * 0.55))
+                painter.drawLine(mid, tip)
+                painter.setPen(QPen(pine, 1.35, Qt.SolidLine, Qt.RoundCap))
+        dist += step
+        idx += 1
+    painter.restore()
+
+
+def _draw_berry_cluster(painter: QPainter, center: QPointF, pal: dict, *, radius: float = 2.6) -> None:
+    accent = QColor(pal['accent'])
+    hi = QColor(pal['accentInk'])
+    hi.setAlpha(185)
+    offsets = (
+        QPointF(0.0, 0.0),
+        QPointF(-radius * 1.15, radius * 0.95),
+        QPointF(radius * 1.15, radius * 0.95),
+    )
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setPen(Qt.NoPen)
+    for off in offsets:
+        c = QPointF(center.x() + off.x(), center.y() + off.y())
+        painter.setBrush(accent)
+        painter.drawEllipse(c, radius, radius)
+        painter.setBrush(hi)
+        painter.drawEllipse(QPointF(c.x() - radius * 0.30, c.y() - radius * 0.30), radius * 0.32, radius * 0.32)
+    painter.restore()
+
+
+def _draw_empty_stage_christmas_decor(painter: QPainter, bounds: QRectF, *, compact: bool = False) -> None:
+    """Paint festive top pine swags, hanging ornaments, and bottom snowdrift trees on empty stages."""
+    w, h = float(bounds.width()), float(bounds.height())
+    if w < 240.0 or h < 110.0:
+        return
+    pal = theme()
+    dark = theme_name() == 'dark'
+    candle = QColor(pal['candle'])
+    snow = QColor(pal['snow'])
+    ice = QColor(pal.get('ice', pal['snow']))
+    muted = QColor(pal['muted'])
+    paper = QColor(pal['paper'])
+    bulbs = [QColor(c) for c in festive_bulb_colors(pal)]
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+
+    # 1. Top-left & top-right pine-bough corner swags + hanging ornaments
+    swag_w = min(156.0, max(72.0, w * 0.165))
+    swag_h = min(68.0, max(34.0, h * 0.23))
+
+    # Subtle snow halftone veils framing the top corners
+    draw_snow_halftone(
+        painter,
+        QRectF(bounds.left() + 4.0, bounds.top() + 4.0, swag_w * 0.85, min(36.0, swag_h * 0.65)),
+        compact=compact,
+        direction='left',
+        opacity=0.65 if dark else 0.78,
+    )
+    draw_snow_halftone(
+        painter,
+        QRectF(bounds.right() - swag_w * 0.85 - 4.0, bounds.top() + 4.0, swag_w * 0.85, min(36.0, swag_h * 0.65)),
+        compact=compact,
+        direction='right',
+        opacity=0.65 if dark else 0.78,
+    )
+
+    for is_right in (False, True):
+        sx = bounds.right() - 6.0 if is_right else bounds.left() + 6.0
+        sy = bounds.top() + 6.0
+        sign = -1.0 if is_right else 1.0
+
+        # Upper sweeping pine branch
+        bough_h = QPainterPath(QPointF(sx, sy + 2.0))
+        bough_h.cubicTo(
+            QPointF(sx + sign * swag_w * 0.34, sy + swag_h * 0.18),
+            QPointF(sx + sign * swag_w * 0.70, sy + swag_h * 0.24),
+            QPointF(sx + sign * swag_w, sy + swag_h * 0.08),
+        )
+        _draw_pine_bough_arc(painter, bough_h, pal, needle_len=7.2 if not compact else 5.8)
+
+        # Downward draping side pine twig
+        bough_v = QPainterPath(QPointF(sx + sign * 2.0, sy + 4.0))
+        bough_v.cubicTo(
+            QPointF(sx + sign * swag_w * 0.14, sy + swag_h * 0.42),
+            QPointF(sx + sign * swag_w * 0.10, sy + swag_h * 0.78),
+            QPointF(sx + sign * swag_w * 0.04, sy + swag_h * 1.08),
+        )
+        _draw_pine_bough_arc(painter, bough_v, pal, needle_len=6.2 if not compact else 5.0, step=6.8)
+
+        # Berry cluster + crisp holly sprig tucked at the corner knot
+        _draw_berry_cluster(painter, QPointF(sx + sign * (swag_w * 0.56), sy + swag_h * 0.19), pal, radius=2.5)
+        holly_sz = 24.0 if not compact else 20.0
+        hx = (sx - holly_sz - 2.0) if is_right else (sx + 2.0)
+        draw_holly_sprig(painter, QRectF(hx, sy + 2.0, holly_sz, holly_sz))
+
+        # Perched Santa hats nestled playfully along the top pine swags
+        if w >= 340.0 and h >= 140.0:
+            hat_sz = 23.0 if h >= 220.0 else 19.0
+            hat_x = (sx - swag_w * 0.44 - hat_sz * 0.5) if is_right else (sx + swag_w * 0.44 - hat_sz * 0.5)
+            hat_y = sy + 1.0
+            draw_santa_hat(
+                painter,
+                QRectF(hat_x, hat_y, hat_sz, hat_sz),
+                angle_deg=14.0 if is_right else -14.0,
+                mirror_x=is_right,
+            )
+
+        # Dangling ornaments on thin gold cords (strictly in outer 16% margin)
+        if h >= 160.0:
+            cord_x = sx + sign * min(44.0, swag_w * 0.34)
+            cord_top = sy + swag_h * 0.22
+            drop_len = min(38.0, max(16.0, h * 0.095))
+            cord_bot = cord_top + drop_len
+            cord_c = QColor(candle)
+            cord_c.setAlpha(205 if dark else 175)
+            painter.setPen(QPen(cord_c, 1.15, Qt.SolidLine, Qt.RoundCap))
+            painter.drawLine(QPointF(cord_x, cord_top), QPointF(cord_x, cord_bot))
+
+            orn_sz = 26.0 if h >= 240.0 else 21.0
+            orn_rect = QRectF(cord_x - orn_sz * 0.5, cord_bot - 2.0, orn_sz, orn_sz)
+
+            # Warm candle glow behind the hanging ornament
+            glow_r = orn_sz * 0.82
+            glow = QRadialGradient(orn_rect.center(), glow_r)
+            g0 = QColor(candle if is_right else bulbs[0])
+            g0.setAlpha(72 if dark else 36)
+            g1 = QColor(g0)
+            g1.setAlpha(0)
+            glow.setColorAt(0.0, g0)
+            glow.setColorAt(1.0, g1)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(glow)
+            painter.drawEllipse(orn_rect.center(), glow_r, glow_r)
+
+            if is_right:
+                if not draw_skin_svg(painter, 'star', orn_rect):
+                    painter.setBrush(candle)
+                    painter.drawEllipse(orn_rect.center(), orn_sz * 0.34, orn_sz * 0.34)
+            else:
+                if not draw_skin_svg(painter, 'bauble-bubble', orn_rect):
+                    painter.setBrush(bulbs[0])
+                    painter.drawEllipse(orn_rect.center(), orn_sz * 0.36, orn_sz * 0.36)
+
+        # Crisp floating snowflakes near each top corner
+        flake_c = QColor(snow if dark else ice)
+        flake_c.setAlpha(185 if dark else 165)
+        draw_snowflake_mark(
+            painter,
+            QPointF(sx + sign * (swag_w * 0.84), sy + swag_h * 0.42),
+            4.2 if not compact else 3.4,
+            flake_c,
+        )
+        if h >= 180.0:
+            draw_snowflake_mark(
+                painter,
+                QPointF(sx + sign * (swag_w * 0.16), sy + swag_h * 1.24),
+                3.4,
+                flake_c,
+                angle_rad=0.25,
+            )
+
+    # 2. Cozy bottom snowdrift hill + 4 miniature Christmas trees (strictly behind/below content)
+    if w >= 300.0 and h >= 165.0:
+        drift_h = min(46.0, max(22.0, h * 0.13))
+        bottom = bounds.bottom()
+        left = bounds.left()
+        right = bounds.right()
+
+        # Soft distant snow hill
+        hill_back = QPainterPath(QPointF(left, bottom))
+        hill_back.lineTo(QPointF(left, bottom - drift_h * 0.72))
+        hill_back.cubicTo(
+            QPointF(left + w * 0.22, bottom - drift_h * 1.08),
+            QPointF(left + w * 0.48, bottom - drift_h * 0.46),
+            QPointF(left + w * 0.72, bottom - drift_h * 0.86),
+        )
+        hill_back.cubicTo(
+            QPointF(left + w * 0.86, bottom - drift_h * 1.06),
+            QPointF(left + w * 0.94, bottom - drift_h * 0.82),
+            QPointF(right, bottom - drift_h * 0.68),
+        )
+        hill_back.lineTo(QPointF(right, bottom))
+        hill_back.closeSubpath()
+        back_c = QColor(muted)
+        back_c.setAlpha(155 if dark else 175)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(back_c)
+        painter.drawPath(hill_back)
+
+        # Foreground snowdrift curve with crisp snowy rim
+        hill_front = QPainterPath(QPointF(left, bottom))
+        hill_front.lineTo(QPointF(left, bottom - drift_h * 0.44))
+        hill_front.cubicTo(
+            QPointF(left + w * 0.26, bottom - drift_h * 0.24),
+            QPointF(left + w * 0.56, bottom - drift_h * 0.66),
+            QPointF(right, bottom - drift_h * 0.36),
+        )
+        hill_front.lineTo(QPointF(right, bottom))
+        hill_front.closeSubpath()
+        front_c = QColor(snow if dark else paper)
+        front_c.setAlpha(28 if dark else 195)
+        rim_c = QColor(ice if dark else snow)
+        rim_c.setAlpha(95 if dark else 185)
+        painter.setPen(QPen(rim_c, 1.2))
+        painter.setBrush(front_c)
+        painter.drawPath(hill_front)
+
+        # 4 miniature Christmas trees framing the left & right flanks (center stays open)
+        base_tree = min(38.0, max(22.0, drift_h * 0.88))
+        tree_specs = (
+            (0.055, base_tree * 1.04, 0.52),
+            (0.118, base_tree * 0.76, 0.46),
+            (0.845, base_tree * 0.80, 0.48),
+            (0.910, base_tree * 1.02, 0.50),
+        )
+        for idx, (fx, sz, lift) in enumerate(tree_specs):
+            tx = left + w * fx - sz * 0.5
+            ty = bottom - drift_h * lift - sz * 0.86
+            draw_christmas_tree_mini(painter, QRectF(tx, ty, sz, sz), palette=pal, opacity=0.92)
+            # Tiny festive ornament glow beside each tree base
+            dot_c = QColor(bulbs[idx % len(bulbs)])
+            dot_c.setAlpha(185 if dark else 165)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(dot_c)
+            painter.drawEllipse(QPointF(tx + sz * 0.26, ty + sz * 0.66), 1.6, 1.6)
+
+        # Cute wrapped gift box tucked beside the right trees on wider stages
+        if w >= 520.0:
+            gift_w = min(20.0, base_tree * 0.56)
+            gift_h = gift_w * 0.88
+            gx = left + w * 0.80 - gift_w * 0.5
+            gy = bottom - drift_h * 0.44 - gift_h * 0.82
+            draw_gift_box_mini(painter, QRectF(gx, gy, gift_w, gift_h), palette=pal)
+
+        # Crisp vector snowflakes in the lower side margins
+        flake_c = QColor(snow if dark else ice)
+        flake_c.setAlpha(165 if dark else 155)
+        for fx, fy, fr in (
+            (0.03, bottom - drift_h * 1.35, 3.6),
+            (0.17, bottom - drift_h * 1.15, 3.0),
+            (0.80, bottom - drift_h * 1.25, 3.2),
+            (0.96, bottom - drift_h * 1.38, 3.8),
+        ):
+            draw_snowflake_mark(painter, QPointF(left + w * fx, fy), fr, flake_c)
+
+    painter.restore()
+
+
+def _draw_canvas_outer_corner_decor(
+    painter: QPainter,
+    bounds: QRectF,
+    page: QRectF,
+    *,
+    compact: bool = False,
+) -> None:
+    """Paint subtle pine + holly clusters in the canvas outer margin when margin >= 48px."""
+    pal = theme()
+    if pal.get('decor') != 'christmas':
+        return
+    left_margin = page.left() - bounds.left()
+    right_margin = bounds.right() - page.right()
+    if left_margin < 48.0 and right_margin < 48.0:
+        return
+
+    dark = theme_name() == 'dark'
+    flake_c = QColor(pal['snow'] if dark else pal.get('ice', pal['snow']))
+    flake_c.setAlpha(175 if dark else 160)
+
+    def _paint_corner(is_right: bool, is_bottom: bool, avail_margin: float) -> None:
+        max_span = min(64.0, max(28.0, avail_margin - 18.0))
+        if max_span < 28.0:
+            return
+        sx = bounds.right() - 6.0 if is_right else bounds.left() + 6.0
+        sy = bounds.bottom() - 6.0 if is_bottom else bounds.top() + 6.0
+        dx = -1.0 if is_right else 1.0
+        dy = -1.0 if is_bottom else 1.0
+
+        twig = QPainterPath(QPointF(sx, sy))
+        twig.cubicTo(
+            QPointF(sx + dx * max_span * 0.42, sy + dy * 10.0),
+            QPointF(sx + dx * max_span * 0.78, sy + dy * 16.0),
+            QPointF(sx + dx * max_span, sy + dy * 6.0),
+        )
+        _draw_pine_bough_arc(painter, twig, pal, needle_len=5.2, step=6.5, opacity=0.88)
+
+        holly_sz = 18.0 if avail_margin >= 58.0 else 15.0
+        hx = (sx - holly_sz - 2.0) if is_right else (sx + 2.0)
+        hy = (sy - holly_sz - 2.0) if is_bottom else (sy + 2.0)
+        draw_holly_sprig(painter, QRectF(hx, hy, holly_sz, holly_sz))
+
+        # Tiny snow crystal tucked near the outer edge
+        draw_snowflake_mark(
+            painter,
+            QPointF(sx + dx * min(max_span * 0.68, avail_margin - 22.0), sy + dy * 28.0),
+            3.3,
+            flake_c,
+        )
+        if not is_bottom and avail_margin >= 68.0 and bounds.height() >= 220.0:
+            accent_sz = 17.0
+            ax = (sx - accent_sz - 6.0) if is_right else (sx + 6.0)
+            ay = sy + 24.0
+            if is_right:
+                draw_skin_svg(painter, 'star', QRectF(ax, ay, accent_sz, accent_sz), opacity=0.86)
+            else:
+                draw_skin_svg(painter, 'bauble-bubble', QRectF(ax, ay, accent_sz, accent_sz), opacity=0.86)
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    if left_margin >= 48.0:
+        _paint_corner(False, False, left_margin)
+        if bounds.height() >= 200.0:
+            _paint_corner(False, True, left_margin)
+    if right_margin >= 48.0:
+        _paint_corner(True, False, right_margin)
+        if bounds.height() >= 200.0:
+            _paint_corner(True, True, right_margin)
+    painter.restore()
+
+
 class EmptyPreview(QWidget):
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
+        bounds = QRectF(self.rect())
+        compact = self.window().width() < COMPACT_BREAKPOINT
         painter.fillRect(self.rect(), QColor(color('paper')))
-        draw_corner_tones(painter, QRectF(self.rect()),
-                          compact=self.window().width() < COMPACT_BREAKPOINT)
+        draw_corner_tones(painter, bounds, compact=compact)
+        if theme().get('decor') == 'christmas' and not decor_suppressed(self):
+            _draw_empty_stage_christmas_decor(painter, bounds, compact=compact)
+        painter.end()
 
 
 class PageCanvas(QLabel):
@@ -82,6 +509,7 @@ class PageCanvas(QLabel):
     region_clicked = Signal(int)
     regions_selected = Signal(object, str)
     region_context_menu = Signal(int, object)
+    canvas_context_menu = Signal(object)
     bubble_created = Signal(object)
     text_edit_requested = Signal(int)
     repair_stroke_finished = Signal(object, int, bool)
@@ -448,7 +876,8 @@ class PageCanvas(QLabel):
             self.region_context_menu.emit(index, event.globalPos())
             event.accept()
             return
-        super().contextMenuEvent(event)
+        self.canvas_context_menu.emit(event.globalPos())
+        event.accept()
 
     def _drag_region_to(self, point):
         hit, start, original = self._region_drag
@@ -711,6 +1140,13 @@ class PageCanvas(QLabel):
             painter.setOpacity(opacity / 100)
             painter.drawPixmap(page, original, QRectF(original.rect()))
             painter.setOpacity(1)
+        if theme().get('decor') == 'christmas' and not decor_suppressed(self):
+            margin = QRegion(bounds).subtracted(QRegion(page.adjusted(-12, -12, 12, 12).toAlignedRect()))
+            painter.setClipRegion(margin)
+            compact = self.window().width() < COMPACT_BREAKPOINT
+            draw_corner_tones(painter, QRectF(bounds), compact=compact)
+            _draw_canvas_outer_corner_decor(painter, QRectF(bounds), page, compact=compact)
+            painter.setClipping(False)
         shadow = QColor(color('black'))
         for spread, alpha in ((3, 18), (6, 10), (10, 5)):
             shadow.setAlpha(alpha)
@@ -876,6 +1312,8 @@ class ImagePreview(QWidget):
     region_clicked = Signal(int)
     regions_selected = Signal(object, str)
     region_context_menu = Signal(int, object)
+    canvas_context_menu = Signal(object)
+    canvas_interaction = Signal()
     bubble_created = Signal(object)
     zoom_changed = Signal(object)
     color_picked = Signal(object)
@@ -999,6 +1437,7 @@ class ImagePreview(QWidget):
         self._stack.addWidget(self._scroll)
 
     def _connect_retouch_signals(self, label):
+        label.canvas_context_menu.connect(self.canvas_context_menu)
         label.text_edit_requested.connect(self.text_edit_requested)
         label.repair_stroke_finished.connect(self.repair_stroke_finished)
         label.rectangle_restore_requested.connect(self.rectangle_restore_requested)
@@ -1122,6 +1561,7 @@ class ImagePreview(QWidget):
                 round(left - (event.position().x() - start.x())))
             self._scroll.verticalScrollBar().setValue(
                 round(top - (event.position().y() - start.y())))
+            self.canvas_interaction.emit()
             return True
         if event.type() == QEvent.MouseButtonRelease and self._pan is not None:
             self._pan = None
@@ -1149,6 +1589,7 @@ class ImagePreview(QWidget):
         vertical = self._scroll.verticalScrollBar()
         horizontal.setValue(horizontal.value() - dx)
         vertical.setValue(vertical.value() - dy)
+        self.canvas_interaction.emit()
 
     def set_image(self, path):
         try:
@@ -1257,6 +1698,7 @@ class ImagePreview(QWidget):
         self._zoom = None if factor is None else max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(factor)))
         self._fit_width = False
         self._update_scaled()
+        self.canvas_interaction.emit()
         self.zoom_changed.emit(None if self._zoom is None else self._scale)
 
     def set_space_pan(self, active):
@@ -1307,6 +1749,7 @@ class ImagePreview(QWidget):
         self._zoom = None
         self._fit_width = True
         self._update_scaled()
+        self.canvas_interaction.emit()
         self.zoom_changed.emit('width')
 
     def zoom_by(self, factor):
@@ -1332,6 +1775,7 @@ class ImagePreview(QWidget):
         page = self._label.page_rect()
         horizontal.setValue(round(page.left() + image_x * self._scale - position.x()))
         vertical.setValue(round(page.top() + image_y * self._scale - position.y()))
+        self.canvas_interaction.emit()
         self.zoom_changed.emit(self._scale)
 
     def set_region_creation(self, enabled, *, restore=True):
@@ -1396,6 +1840,52 @@ class ImagePreview(QWidget):
         self._art.setVisible(self.height() >= 230 and self.width() >= 620)
         self._hint.setVisible(self.height() >= 170)
         self._update_scaled()
+
+    @staticmethod
+    def _map_point_between(src: QWidget, dst: QWidget, pt):
+        win = dst.window()
+        if win is not None and src.window() is win:
+            return dst.mapFrom(win, src.mapTo(win, pt))
+        return dst.mapFromGlobal(src.mapToGlobal(pt))
+
+    def page_rect_in(self, target_widget: QWidget) -> QRect | None:
+        """Return the visible displayed manga page rect in target_widget coords, or None when empty."""
+        if (not isValid(self) or not self.isVisible() or self._original.isNull()
+                or target_widget is None or not isValid(target_widget)):
+            return None
+        current = self._stack.currentWidget()
+        if current is self._empty or current is self._state_panel:
+            return None
+        if getattr(self, '_continuous', False) and hasattr(self, '_strip_scroll'):
+            viewport = self._strip_scroll.viewport()
+            if not viewport.isVisible():
+                return None
+            combined = QRect()
+            for canvas in getattr(self, '_canvas_keys', {}):
+                if not isValid(canvas) or not canvas.isVisible():
+                    continue
+                rect = canvas.rect()
+                if rect.isEmpty():
+                    continue
+                tl = canvas.mapTo(viewport, rect.topLeft())
+                clipped = QRect(tl, rect.size()).intersected(viewport.rect())
+                if not clipped.isEmpty():
+                    combined = clipped if combined.isEmpty() else combined.united(clipped)
+            if combined.isEmpty():
+                return None
+            return QRect(self._map_point_between(viewport, target_widget, combined.topLeft()), combined.size())
+        viewport = self._scroll.viewport()
+        if not viewport.isVisible():
+            return None
+        page = self._label.page_rect()
+        if page.isEmpty():
+            return None
+        aligned = page.toAlignedRect()
+        tl_vp = self._label.mapTo(viewport, aligned.topLeft())
+        clipped = QRect(tl_vp, aligned.size()).intersected(viewport.rect())
+        if clipped.isEmpty():
+            return None
+        return QRect(self._map_point_between(viewport, target_widget, clipped.topLeft()), clipped.size())
 
     def _update_scaled(self):
         if self._original.isNull():

@@ -1,14 +1,18 @@
 """A non-modal, idle-dismissed repository support prompt."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRectF, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QPainter, QPainterPath
+from math import cos, pi, sin
+
+from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
 from ..i18n import tr
+from . import theme as _theme_mod
 from .halftone import draw_tone
-from .theme import apply_card_shadow, connect_theme_changed, set_themed_icon, set_themed_pixmap, ui_font
+from .manga_components import draw_snow_halftone
+from .theme import apply_card_shadow, connect_theme_changed, set_themed_icon, set_themed_pixmap, theme, ui_font
 
 from .motion import fade_in
 
@@ -16,6 +20,106 @@ from .motion import fade_in
 REPOSITORY_URL = 'https://github.com/Aaaaamadeus/ComiTrans'
 STAR_PROMPT_PROBABILITY = 0.15
 STAR_PROMPT_IDLE_MS = 8000
+
+
+def _five_point_star(center: QPointF, outer_r: float, inner_r: float) -> QPolygonF:
+    points = []
+    for idx in range(10):
+        angle = -pi / 2.0 + idx * (pi / 5.0)
+        radius = outer_r if idx % 2 == 0 else inner_r
+        points.append(QPointF(center.x() + cos(angle) * radius, center.y() + sin(angle) * radius))
+    return QPolygonF(points)
+
+
+def _star_tree_bulb_colors(palette: dict | None = None) -> tuple[str, str, str]:
+    pal = theme() if palette is None else palette
+    helper = getattr(_theme_mod, 'festive_bulb_colors', None)
+    if callable(helper):
+        cycle = list(helper(pal))
+        if len(cycle) >= 4:
+            return (cycle[0], cycle[1], cycle[3])
+    return (pal['accentLine'], pal['candle'], pal.get('ice', pal['snow']))
+
+
+def draw_christmas_star_tree(painter: QPainter, bounds: QRectF, palette: dict | None = None) -> None:
+    """Paint a candle-gold tree-top star above a line-art pine tree with 3 colored bulbs."""
+    pal = theme() if palette is None else palette
+    size = min(bounds.width(), bounds.height())
+    if size <= 0:
+        return
+    left = bounds.center().x() - size * 0.5
+    top = bounds.center().y() - size * 0.5
+    cx = left + size * 0.5
+
+    candle = QColor(pal['candle'])
+    pine = QColor(pal['pine'])
+    bulb_colors = _star_tree_bulb_colors(pal)
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+
+    # Subtle radial glow behind the tree-top gold star.
+    star_center = QPointF(cx, top + size * 0.19)
+    glow_r = size * 0.28
+    glow = QRadialGradient(star_center, glow_r)
+    glow_inner = QColor(candle)
+    glow_inner.setAlpha(64)
+    glow_edge = QColor(candle)
+    glow_edge.setAlpha(0)
+    glow.setColorAt(0.0, glow_inner)
+    glow.setColorAt(1.0, glow_edge)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(glow)
+    painter.drawEllipse(star_center, glow_r, glow_r)
+
+    # Tree-top 5-point candle-gold star.
+    outer_r = size * 0.165
+    painter.setBrush(candle)
+    painter.drawPolygon(_five_point_star(star_center, outer_r, outer_r * 0.44))
+
+    # Crisp two-tier line-art pine tree silhouette.
+    stroke = max(1.35, size * 0.062)
+    tree = QPainterPath(QPointF(cx, top + size * 0.30))
+    tree.lineTo(QPointF(left + size * 0.27, top + size * 0.54))
+    tree.lineTo(QPointF(left + size * 0.37, top + size * 0.54))
+    tree.lineTo(QPointF(left + size * 0.19, top + size * 0.80))
+    tree.lineTo(QPointF(left + size * 0.81, top + size * 0.80))
+    tree.lineTo(QPointF(left + size * 0.63, top + size * 0.54))
+    tree.lineTo(QPointF(left + size * 0.73, top + size * 0.54))
+    tree.closeSubpath()
+    painter.setPen(QPen(pine, stroke, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawPath(tree)
+    painter.drawLine(QPointF(cx, top + size * 0.80), QPointF(cx, top + size * 0.91))
+
+    # Three tiny colored bulbs (accentLine, candle, ice/snow) on the pine branches.
+    bulb_r = max(1.4, size * 0.065)
+    bulb_positions = (
+        QPointF(left + size * 0.45, top + size * 0.49),
+        QPointF(left + size * 0.60, top + size * 0.66),
+        QPointF(left + size * 0.37, top + size * 0.71),
+    )
+    painter.setPen(Qt.NoPen)
+    for pos, token_color in zip(bulb_positions, bulb_colors):
+        painter.setBrush(QColor(token_color))
+        painter.drawEllipse(pos, bulb_r, bulb_r)
+
+    painter.restore()
+
+
+class _ChristmasStarTreeBadge(QWidget):
+    """Christmas incarnation of the StarPrompt badge graphic."""
+
+    def __init__(self, parent=None, *, size: int = 26):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        draw_christmas_star_tree(painter, QRectF(self.rect()))
+        painter.end()
 
 
 class StarPrompt(QFrame):
@@ -37,10 +141,14 @@ class StarPrompt(QFrame):
         badge.setFixedSize(30, 30)
         badge_layout = QHBoxLayout(badge)
         badge_layout.setContentsMargins(0, 0, 0, 0)
-        badge_icon = QLabel()
-        badge_icon.setAlignment(Qt.AlignCenter)
-        set_themed_pixmap(badge_icon, 'star', size=16)
-        badge_layout.addWidget(badge_icon)
+        badge_layout.setAlignment(Qt.AlignCenter)
+        self._badge_icon = QLabel()
+        self._badge_icon.setAlignment(Qt.AlignCenter)
+        set_themed_pixmap(self._badge_icon, 'star', size=16)
+        self._christmas_badge = _ChristmasStarTreeBadge(badge, size=26)
+        badge_layout.addWidget(self._badge_icon)
+        badge_layout.addWidget(self._christmas_badge)
+        self._sync_badge_graphic()
         heading.addWidget(badge, 0, Qt.AlignTop)
 
         title_col = QVBoxLayout()
@@ -102,9 +210,17 @@ class StarPrompt(QFrame):
             widget.installEventFilter(self)
         self.hide()
 
+    def _sync_badge_graphic(self):
+        is_christmas = theme().get('decor') == 'christmas'
+        self._badge_icon.setVisible(not is_christmas)
+        self._christmas_badge.setVisible(is_christmas)
+        if is_christmas:
+            self._christmas_badge.update()
+
     def _on_theme_changed(self, _mode):
         if not isValid(self):
             return
+        self._sync_badge_graphic()
         apply_card_shadow(self, blur=20, y_offset=4)
         self.update()
 
@@ -116,9 +232,12 @@ class StarPrompt(QFrame):
         clip.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 13, 13)
         painter.setClipPath(clip)
         tone_width = min(116.0, self.width() * 0.34)
-        painter.setOpacity(0.16)
-        draw_tone(painter, QRectF(self.width() - tone_width, 0, tone_width, 54),
-                  profile='quiet', direction='right')
+        tone_rect = QRectF(self.width() - tone_width, 0, tone_width, 54)
+        if theme().get('decor') == 'christmas':
+            draw_snow_halftone(painter, tone_rect, direction='right', opacity=0.65)
+        else:
+            painter.setOpacity(0.16)
+            draw_tone(painter, tone_rect, profile='quiet', direction='right')
         painter.end()
 
     def show_prompt(self):
