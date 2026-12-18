@@ -663,6 +663,7 @@ QFrame#inspectorCard QComboBox:focus, QFrame#inspectorCard QComboBox:on { border
 QPlainTextEdit[readOnly="true"] { border: none; background: transparent; }
 QPlainTextEdit[readOnly="true"]:focus { border: none; background: transparent; }
 QPlainTextEdit#logSurface, QPlainTextEdit#logSurface:focus { background: @paper; border: 1px solid @rule; border-radius: 10px; padding: 10px 12px; }
+QTextBrowser#updateNotesView, QTextBrowser#updateNotesView:focus { background: @workspace; color: @ink; border: 1px solid @rule; border-radius: 8px; padding: 8px 10px; }
 QPlainTextEdit#logInput { background: @paper; border: 1px solid @rule; border-radius: 10px; padding: 8px 10px; }
 QPlainTextEdit#logInput:focus { border: 1.5px solid @focusRing; background: @paper; }
 QPlainTextEdit#logContent, QPlainTextEdit#logContent:focus { border: none; background: @paper; padding: 8px 10px; }

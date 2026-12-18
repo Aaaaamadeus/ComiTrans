@@ -14,8 +14,11 @@ import requests
 
 REPOSITORY_URL = 'https://github.com/Aaaaamadeus/ComiTrans'
 RELEASE_API = 'https://api.github.com/repos/Aaaaamadeus/ComiTrans/releases/latest'
+RELEASE_TAG_API = 'https://api.github.com/repos/Aaaaamadeus/ComiTrans/releases/tags/v{version}'
 SIGNPATH_ASSET_LABEL = 'SignPath Foundation signed'
 RESPONSE_LIMIT = 512 * 1024
+NOTES_LIMIT = 128 * 1024
+NOTES_EXCERPT_LIMIT = 16 * 1024
 DELTA_LIMIT = 768 * 1024 * 1024
 DELTA_BLOCK_SIZE = 256 * 1024
 SETUP_DELTA_BLOCK_SIZE = 8 * 1024
@@ -23,6 +26,20 @@ DELTA_OVERLAP = 1024 * 1024
 DELTA_FRAME = struct.Struct('<I')
 DELTA_COPY = 1 << 31
 VERSION = re.compile(r'v?(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})')
+_RELEASE_NOTES_MARKER = re.compile(
+    r'<!--\s*release-notes:(zh|en|ja):start\s*-->(.*?)<!--\s*release-notes:\1:end\s*-->',
+    re.DOTALL | re.IGNORECASE,
+)
+_ENGLISH_SPLIT = re.compile(r'^##\s+English\b.*$', re.MULTILINE | re.IGNORECASE)
+_INSTALL_SECTION = re.compile(
+    r'^#{2,3}\s+(?:[一二三四五六七八九十]+[、.]\s*)?(?:Windows\s*安装|下载与安装|安装与升级|Windows\s+installation|Installation\b)',
+    re.IGNORECASE,
+)
+_TOP_TITLE = re.compile(r'^#\s+ComiTrans\b.*$', re.IGNORECASE)
+_NOTES_HEADING = re.compile(r'^#{2,3}\s+(?:更新内容|What\'s\s+New|Changelog)\s*$', re.IGNORECASE)
+_ANCHOR_NAV = re.compile(r'^\s*(?:\[[^\]]+\]\([^)]+\)\s*[·|]\s*)+\[[^\]]+\]\([^)]+\)\s*$')
+_IMAGE_TAG = re.compile(r'!\[[^\]]*\]\([^)]+\)')
+_TABLE_SEP = re.compile(r'^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$')
 
 
 def installer_name(version, *, setup=False):
@@ -48,6 +65,99 @@ class Release:
     installer: Asset | None
     delta: Asset | None
     setup: bool = False
+    notes: str = ''
+
+
+def _clean_notes_markdown(text: str) -> str:
+    """Remove remote image embeds and excessive blank lines for compact offline dialog rendering."""
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    cleaned: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        # Drop image-only showcase tables (header + separator + row containing ![...](...)).
+        if (
+            idx + 2 < len(lines)
+            and '|' in line
+            and _TABLE_SEP.match(lines[idx + 1])
+            and _IMAGE_TAG.search(lines[idx + 2])
+        ):
+            idx += 3
+            while idx < len(lines) and '|' in lines[idx] and _IMAGE_TAG.search(lines[idx]):
+                idx += 1
+            continue
+        if _ANCHOR_NAV.match(line):
+            idx += 1
+            continue
+        stripped_img = _IMAGE_TAG.sub('', line).strip()
+        if _IMAGE_TAG.search(line) and not stripped_img:
+            idx += 1
+            continue
+        cleaned.append(_IMAGE_TAG.sub('', line) if _IMAGE_TAG.search(line) else line)
+        idx += 1
+
+    # Trim leading/trailing blank lines, horizontal rules, and redundant '更新内容'/'What's New' heading.
+    while cleaned and cleaned[0].strip() in ('', '---', '***'):
+        cleaned.pop(0)
+    if cleaned and _NOTES_HEADING.match(cleaned[0].strip()):
+        cleaned.pop(0)
+        while cleaned and cleaned[0].strip() in ('', '---', '***'):
+            cleaned.pop(0)
+    while cleaned and cleaned[-1].strip() in ('', '---', '***'):
+        cleaned.pop()
+
+    result = re.sub(r'\n{3,}', '\n\n', '\n'.join(cleaned)).strip()
+    if len(result) > NOTES_EXCERPT_LIMIT:
+        result = result[:NOTES_EXCERPT_LIMIT].rstrip() + '\n…'
+    return result
+
+
+def _extract_unmarked_notes(body: str, prefer_zh: bool) -> str:
+    text = body.replace('\r\n', '\n').replace('\r', '\n')
+    split = _ENGLISH_SPLIT.search(text)
+    if split:
+        zh_part = text[:split.start()]
+        en_part = text[split.end():]
+        candidates = (zh_part, en_part) if prefer_zh else (en_part, zh_part)
+    else:
+        candidates = (text,)
+
+    for candidate in candidates:
+        kept: list[str] = []
+        for line in candidate.split('\n'):
+            if not kept and _TOP_TITLE.match(line.strip()):
+                continue
+            if _INSTALL_SECTION.match(line.strip()):
+                break
+            kept.append(line)
+        cleaned = _clean_notes_markdown('\n'.join(kept))
+        if cleaned:
+            return cleaned
+    return ''
+
+
+def extract_release_notes(body: str | None, language: str = 'zh-CN') -> str:
+    """Extract the localized 'What's New / 更新内容' section from a GitHub Release README."""
+    if not isinstance(body, str) or not body.strip():
+        return ''
+    lang = str(language or 'zh-CN').strip().lower()
+    if lang.startswith('zh'):
+        order = ('zh', 'en')
+    elif lang.startswith('ja'):
+        order = ('ja', 'en', 'zh')
+    else:
+        order = ('en', 'zh')
+
+    marked = {
+        match.group(1).lower(): match.group(2)
+        for match in _RELEASE_NOTES_MARKER.finditer(body)
+    }
+    for code in order:
+        if code in marked:
+            cleaned = _clean_notes_markdown(marked[code])
+            if cleaned:
+                return cleaned
+    return _extract_unmarked_notes(body, prefer_zh=lang.startswith('zh'))
 
 
 def latest_stable(data, current, *, setup=False):
@@ -79,8 +189,10 @@ def latest_stable(data, current, *, setup=False):
 
     # A digest establishes integrity, so require the publisher's signing label
     # before offering a download. Windows still verifies the actual signature.
+    raw_body = data.get('body')
+    notes = raw_body[:NOTES_LIMIT] if isinstance(raw_body, str) else ''
     return Release(version, url, asset(installer_name(version, setup=setup), required_label=SIGNPATH_ASSET_LABEL),
-                   asset(delta_name(current, version, setup=setup)), setup)
+                   asset(delta_name(current, version, setup=setup)), setup, notes)
 
 
 def _check_asset(path, asset):

@@ -1,5 +1,6 @@
 """Check once per launch and offer an update after the main window is shown."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -10,15 +11,17 @@ from PySide6.QtCore import QIODevice, QObject, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtNetwork import QLocalSocket, QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout,
+    QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout,
 )
+from shiboken6 import isValid
 
 from comic_translate_core.release_update import (
-    RELEASE_API, RESPONSE_LIMIT, installer_name, latest_stable, launch_update, prepare_update,
+    NOTES_LIMIT, RELEASE_API, RELEASE_TAG_API, RESPONSE_LIMIT, extract_release_notes,
+    installer_name, latest_stable, launch_update, prepare_update,
 )
 from comic_translate_core.windows_install import installed_product, original_package
 from .. import __version__, config
-from ..i18n import tr
+from ..i18n import tr, ui_language
 
 from .manga_components import PanelHeading
 from .motion import MonochromeShimmerBar
@@ -98,14 +101,24 @@ class UpdateProgressDialog(QDialog):
 class UpdateOfferDialog(QDialog):
     """Non-modal monochrome update prompt matched to the app palette."""
 
-    def __init__(self, current_version: str, update, *, can_install: bool, on_release, on_install, parent=None):
+    def __init__(
+        self,
+        current_version: str,
+        update,
+        *,
+        can_install: bool,
+        on_release,
+        on_install,
+        parent=None,
+        loading_notes: bool = False,
+    ):
         super().__init__(parent)
         self.setWindowTitle(tr('发现 ComiTrans 新版本'))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-        self.setMinimumWidth(440)
-        self.resize(480, 260)
+        self.setMinimumWidth(500)
+        self.resize(580, 520)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -144,8 +157,34 @@ class UpdateOfferDialog(QDialog):
             detail.setProperty('muted', True)
             detail.setWordWrap(True)
             card_layout.addWidget(detail)
-        body.addWidget(card)
+
+        notes_heading = QLabel(tr('更新内容'))
+        notes_heading.setFont(ui_font(12, QFont.Bold))
+        notes_heading.setProperty('muted', True)
+        card_layout.addWidget(notes_heading)
+
+        self.notes_view = QTextBrowser(card)
+        self.notes_view.setObjectName('updateNotesView')
+        self.notes_view.setReadOnly(True)
+        self.notes_view.setOpenExternalLinks(True)
+        self.notes_view.setFont(ui_font(13))
+        self.notes_view.document().setDocumentMargin(6)
+        self.notes_view.document().setDefaultStyleSheet(
+            'h2, h3 { margin-top: 8px; margin-bottom: 4px; }'
+            'ul { margin-top: 2px; margin-bottom: 6px; }'
+            'li { margin-bottom: 3px; }'
+            'table { margin-top: 2px; margin-bottom: 8px; }'
+            'th, td { padding: 4px 6px; }'
+        )
+        self.notes_view.setAccessibleName(tr('更新内容'))
+        self.notes_view.setMinimumHeight(210)
+        self.notes_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        card_layout.addWidget(self.notes_view, 1)
+
+        body.addWidget(card, 1)
         root.addLayout(body, 1)
+
+        self.set_release_notes(getattr(update, 'notes', ''), loading=loading_notes)
 
         footer = QFrame()
         footer.setObjectName('pageActions')
@@ -181,6 +220,22 @@ class UpdateOfferDialog(QDialog):
             self.release_button.setDefault(True)
             self._initial_focus = self.release_button
         root.addWidget(footer)
+
+    def set_release_notes(self, raw_body: str, *, loading: bool = False, failed: bool = False) -> None:
+        """Render the localized release-notes excerpt (or loading/fallback text)."""
+        if not isValid(self) or not isValid(self.notes_view):
+            return
+        if loading:
+            self.notes_view.setPlainText(tr('正在拉取更新内容…'))
+            return
+        excerpt = extract_release_notes(raw_body, ui_language())
+        if excerpt:
+            self.notes_view.setMarkdown(excerpt)
+            self.notes_view.verticalScrollBar().setValue(0)
+        elif failed:
+            self.notes_view.setPlainText(tr('未能获取更新内容，可前往 GitHub 发布页查看完整说明。'))
+        else:
+            self.notes_view.setPlainText(tr('暂无更新内容摘要，可前往 GitHub 发布页查看完整说明。'))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -286,6 +341,7 @@ class UpdateNotice(QObject):
         if update is None or self.poll.isActive():
             return
         can_install = bool(self.product and update.installer)
+        has_notes = bool(getattr(update, 'notes', '').strip())
         notice = UpdateOfferDialog(
             __version__,
             update,
@@ -293,11 +349,48 @@ class UpdateNotice(QObject):
             on_release=lambda: QDesktopServices.openUrl(QUrl(update.url)),
             on_install=lambda: self._download(update),
             parent=self.window,
+            loading_notes=not has_notes,
         )
         self.notice_dialog = notice
         self.window.update_button.setEnabled(False)
         notice.finished.connect(self._offer_finished)
         notice.show()
+        if not has_notes:
+            self._fetch_release_notes(update, notice)
+
+    def _fetch_release_notes(self, update, notice: UpdateOfferDialog) -> None:
+        url = RELEASE_TAG_API.format(version=update.version)
+        request = QNetworkRequest(QUrl(url))
+        request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, f'ComiTrans/{__version__}')
+        request.setRawHeader(b'Accept', b'application/vnd.github+json')
+        request.setTransferTimeout(5000)
+        reply = self.network.get(request)
+        reply.setReadBufferSize(RESPONSE_LIMIT + 1)
+        reply.readyRead.connect(lambda: reply.abort() if reply.bytesAvailable() > RESPONSE_LIMIT else None)
+        reply.finished.connect(lambda: self._release_notes_finished(reply, update, notice))
+
+    def _release_notes_finished(self, reply, update, notice: UpdateOfferDialog) -> None:
+        try:
+            if reply.error() != QNetworkReply.NetworkError.NoError:
+                if isValid(notice):
+                    notice.set_release_notes('', failed=True)
+                return
+            data = json.loads(bytes(reply.readAll()))
+            raw_body = data.get('body') if isinstance(data, dict) else ''
+            notes = raw_body[:NOTES_LIMIT] if isinstance(raw_body, str) else ''
+            if (
+                self.available_update is not None
+                and self.available_update.version == update.version
+                and notes
+            ):
+                self.available_update = replace(self.available_update, notes=notes)
+            if isValid(notice):
+                notice.set_release_notes(notes)
+        except ValueError:
+            if isValid(notice):
+                notice.set_release_notes('', failed=True)
+        finally:
+            reply.deleteLater()
 
     def _offer_finished(self):
         self.window.update_button.setEnabled(not self.poll.isActive())

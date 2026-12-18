@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from comic_translate_core.release_update import (
-    Asset, Release, REPOSITORY_URL, SIGNPATH_ASSET_LABEL, delta_name, installer_name, latest_stable, prepare_update,
+    Asset, Release, REPOSITORY_URL, SIGNPATH_ASSET_LABEL, delta_name, extract_release_notes,
+    installer_name, latest_stable, prepare_update,
 )
 from comic_translate_desktop.pdf_project import project_link_path
 from comic_translate_core.windows_install import InstalledProduct, installed_product, original_package
@@ -162,6 +163,152 @@ class ReleaseUpdateTests(unittest.TestCase):
         self.assertEqual(portable.release_button.property('role'), 'primary')
         portable.release_button.click()
         self.assertEqual(events, ['install', 'release'])
+
+    def test_extract_release_notes_handles_marked_legacy_and_v262_docs(self):
+        marked = (
+            '# ComiTrans v2.7.0\n\n'
+            '<!-- release-notes:zh:start -->\n'
+            '## 更新内容\n'
+            '- **新功能**：中文更新摘要。\n'
+            '<!-- release-notes:zh:end -->\n\n'
+            '## Windows 安装与升级\n'
+            '```powershell\nGet-FileHash .\\Setup.exe\n```\n\n'
+            '## English\n\n'
+            '<!-- release-notes:en:start -->\n'
+            "### What's New\n"
+            '- **Feature:** English changelog summary.\n'
+            '<!-- release-notes:en:end -->\n\n'
+            '### Windows Installation and Upgrade\n'
+            'Run Setup.\n'
+        )
+        zh = extract_release_notes(marked, 'zh-CN')
+        en = extract_release_notes(marked, 'en')
+        ja = extract_release_notes(marked, 'ja')
+        self.assertIn('中文更新摘要', zh)
+        self.assertNotIn('Get-FileHash', zh)
+        self.assertNotIn('English changelog summary', zh)
+        self.assertIn('English changelog summary', en)
+        self.assertNotIn('中文更新摘要', en)
+        self.assertNotIn('Run Setup.', en)
+        self.assertEqual(ja, en)
+
+        # Legacy unmarked release body (e.g. v2.6.1 format) stops before installation section.
+        legacy = (
+            '# ComiTrans v2.6.1\n\n'
+            'v2.6.1 扩充了画布工具。\n\n'
+            '## 精修编辑器更新\n\n'
+            '- **修复画笔**：涂抹修补。\n\n'
+            '## Windows 安装与升级\n\n'
+            '下载 ComiTrans-v2.6.1-x64-Setup.exe。\n\n'
+            '## English\n\n'
+            '### Editor updates\n\n'
+            '- **Repair brush.** Paint mask.\n\n'
+            '### Windows installation and upgrade\n\n'
+            'Download Setup.\n'
+        )
+        self.assertIn('修复画笔', extract_release_notes(legacy, 'zh-CN'))
+        self.assertNotIn('ComiTrans-v2.6.1-x64-Setup.exe', extract_release_notes(legacy, 'zh-CN'))
+        self.assertIn('Repair brush', extract_release_notes(legacy, 'en'))
+        self.assertNotIn('Download Setup', extract_release_notes(legacy, 'en'))
+
+        # Verify actual docs/RELEASE-v2.6.2.md strictly satisfies the marker rule.
+        v262_doc = (Path(__file__).resolve().parents[1] / 'docs' / 'RELEASE-v2.6.2.md').read_text(encoding='utf-8')
+        v262_zh = extract_release_notes(v262_doc, 'zh-CN')
+        v262_en = extract_release_notes(v262_doc, 'en')
+        self.assertIn('雪夜特刊', v262_zh)
+        self.assertNotIn('Get-FileHash', v262_zh)
+        self.assertNotIn('![', v262_zh)
+        self.assertIn('Snowy Night Special', v262_en)
+        self.assertNotIn('Get-FileHash', v262_en)
+
+        # latest_stable captures body into Release.notes.
+        release = latest_stable({'tag_name': 'v2.7.0', 'body': marked}, '2.6.2')
+        self.assertEqual(release.notes, marked)
+
+    def test_update_offer_dialog_renders_notes_and_fetches_when_missing(self):
+        import json
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtCore import QByteArray, QObject, Signal
+        from PySide6.QtNetwork import QNetworkReply
+        from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+        from shiboken6 import isValid
+        from comic_translate_desktop.i18n import set_ui_language
+        from comic_translate_desktop.ui.update_notice import UpdateNotice, UpdateOfferDialog
+        from tests.qt_utils import destroy_widget
+
+        app = QApplication.instance() or QApplication([])
+        set_ui_language('zh-CN')
+        self.addCleanup(set_ui_language, 'zh-CN')
+
+        body = (
+            '<!-- release-notes:zh:start -->\n'
+            '## 更新内容\n'
+            '- **极速渲染**：修复掉帧。\n'
+            '<!-- release-notes:zh:end -->\n'
+            '<!-- release-notes:en:start -->\n'
+            "### What's New\n"
+            '- **Smooth 60fps:** Faster UI.\n'
+            '<!-- release-notes:en:end -->\n'
+        )
+        release = Release('2.7.0', 'https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.7.0',
+                          None, None, True, body)
+        dlg = UpdateOfferDialog('2.6.2', release, can_install=False,
+                                on_release=lambda: None, on_install=lambda: None)
+        self.addCleanup(lambda: isValid(dlg) and destroy_widget(dlg))
+        self.assertIn('极速渲染', dlg.notes_view.toPlainText())
+        self.assertNotIn('Smooth 60fps', dlg.notes_view.toPlainText())
+
+        # Verify async tag fetch fills the dialog when Release.notes is initially empty.
+        class _FakeReply(QObject):
+            readyRead = Signal()
+            finished = Signal()
+
+            def __init__(self, payload: bytes):
+                super().__init__()
+                self._payload = QByteArray(payload)
+
+            def setReadBufferSize(self, _size):
+                pass
+
+            def bytesAvailable(self):
+                return self._payload.size()
+
+            def error(self):
+                return QNetworkReply.NetworkError.NoError
+
+            def readAll(self):
+                return self._payload
+
+            def abort(self):
+                pass
+
+        host = QWidget()
+        host.update_button = QPushButton(host)
+        host.diagnostics = Mock()
+        self.addCleanup(lambda: isValid(host) and destroy_widget(host))
+
+        with patch('comic_translate_desktop.ui.update_notice.installed_product', return_value=None):
+            notice = UpdateNotice(host)
+        empty_release = Release('2.7.0', 'https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.7.0',
+                                None, None, True, '')
+        notice.available_update = empty_release
+        fake_reply = _FakeReply(json.dumps({'tag_name': 'v2.7.0', 'body': body}).encode('utf-8'))
+        requested_urls = []
+
+        def fake_get(req):
+            requested_urls.append(req.url().toString())
+            return fake_reply
+
+        with patch.object(notice.network, 'get', side_effect=fake_get):
+            notice._show_offer()
+            self.addCleanup(lambda: notice.notice_dialog and isValid(notice.notice_dialog) and destroy_widget(notice.notice_dialog))
+            self.assertEqual(requested_urls, ['https://api.github.com/repos/Aaaaamadeus/ComiTrans/releases/tags/v2.7.0'])
+            self.assertIn('正在拉取更新内容', notice.notice_dialog.notes_view.toPlainText())
+            fake_reply.finished.emit()
+            app.processEvents()
+            self.assertIn('极速渲染', notice.notice_dialog.notes_view.toPlainText())
+            self.assertEqual(notice.available_update.notes, body)
 
     def test_update_progress_dialog_emits_cancel_without_hardcoded_hex_colors(self):
         import ast
