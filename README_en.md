@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#v260-overview">v2.6.0</a> ·
+  <a href="#v262-overview">v2.6.2</a> ·
   <a href="#interface-preview">Preview</a> ·
   <a href="#before--after">Before / After</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -35,28 +35,32 @@ ComiTrans is a pure-local PySide6 desktop client for manga translation and Chine
 
 ---
 
-## v2.6.0 Overview
+## v2.6.2 Overview
 
 > [!NOTE]
-> v2.6.0 introduces a single-file Windows x64 Setup installer bundling the desktop app, Chinese fonts, and default ONNX models, alongside book-level translation workflows, flat editor menus with batch styling, 60fps monochrome motion, and isolated subprocess model warm-up.
-> [Release Notes & Migration Guide](docs/RELEASE-v2.6.0.md) · [Download v2.6.0 Setup](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.0) · [Full Changelog](CHANGELOG.md)
+> v2.6.2 refreshes the desktop workspace with a collapsible right inspector, introduces the **Snowy Night Special** Christmas seasonal skin, upgrades editor speech-bubble resize handles, format painter toolbar, and flicker-free live preview, and adds translation **model temperature & thinking level** options plus **last-page watermark** and **left-aligned credit signature** settings.
+> [Release Notes & Upgrade Guide](docs/RELEASE-v2.6.2.md) · [Download v2.6.2 Setup](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.2) · [Full Changelog](CHANGELOG.md)
 
 | Area | Summary of Changes |
 | --- | --- |
-| **Windows Installer & Update Check** | Single-file solid-LZMA NSIS Setup bundling app, fonts, and default models for out-of-the-box CPU inference. Startup checks GitHub in the background and shows an `Update` badge beside `Models ready` only when a newer stable release exists. |
-| **Terminology, Trial & CBZ** | Added `Work terminology` (requires only the target term and fingerprints active project terms into checkpoints); added `Trial` for the first 1–3 pages with token usage & estimated full-book cost under `Translation usage`; added CBZ import and `File → Export CBZ`. |
-| **Flat Editor Menus & Style Brush** | Reorganized View, File, Fill, and Font Management into flat, non-nested menus to keep the canvas unobstructed. Added `Ctrl`/`Shift` multi-select, `Pick style` / `Style brush` / `Undo style`, cross-page `Book transcript` search/replace, and single-bubble `Retranslate`. |
-| **Monochrome Motion & Warm-Up** | Added a 60fps monochrome motion system and refined controls across Paper and Night Ink themes. Moved detector, OCR, and LaMa image model sessions into an isolated subprocess off the Qt event loop so the UI stays responsive during startup. |
+| **Workspace & Collapsible Inspector** | Redesigned brand top bar, collapsible right `settingsInspector`, streamlined bottom action bar & log drawer, one-click single-page `Trial` alongside `Multi-page trial…` in the Task menu, pause/resume state handling, and safe `theme_changed` widget cleanup. |
+| **Christmas Skin ("Snowy Night Special")** | Configurable as `Follow season` (auto-active **Dec 20 – Dec 30**), `Always on`, or `Off` across both Paper and Night Ink themes—featuring pine garlands, festive Fork-Join pipeline lights, Santa hats, crystalline snowfall, completion confetti, and holiday icons/illustrations. |
+| **Bubble Resize, Format Painter & Live Preview** | Drag canvas handles to resize selected speech bubbles, pick typography style groups from the format painter toolbar, and enjoy flicker-free live preview rendering. |
+| **Model Temperature, Thinking & Signatures** | Configure translation `temperature` (`0.0–2.0`) and thinking level (`Off / Model default / Low / Medium / High`) with automatic `reasoning_effort` / `thinking` adaptation; limit `@ComiTrans` watermark to the last page and preview customizable 3-line left-aligned credit signatures. |
 
 ---
 
 ## Interface Preview
 
-Built around a monochrome manga-magazine typography grid—clean black, white, and neutral grays, open section headings, local halftone accents, and the Skribble wordmark. Switch instantly between **Follow system / Paper / Night ink** without altering manga pixels or exported images.
+Built around a monochrome manga-magazine typography grid—clean black, white, and neutral grays, open section headings, local halftone accents, and the Skribble wordmark. Switch instantly between **Follow system / Paper / Night ink** and the **Snowy Night Special** Christmas seasonal skin without altering manga pixels or exported images.
 
-| v2.6.0 Paper Theme · Flat Menus & Retranslate | v2.6.0 Night Ink Theme · Dark Workbench |
+| v2.6.2 Paper Theme · Redesigned Workspace & Inspector | v2.6.2 Night Ink Theme · Dark Workspace & Inspector |
 | --- | --- |
-| ![v2.6.0 Paper theme editor](docs/ui-review/release-260-light.png) | ![v2.6.0 Night Ink theme editor](docs/ui-review/release-260-dark.png) |
+| ![v2.6.2 Paper theme workspace](docs/ui-review/release-262-light.png) | ![v2.6.2 Night Ink theme workspace](docs/ui-review/release-262-dark.png) |
+
+| v2.6.2 Snowy Night Special · Paper Theme | v2.6.2 Snowy Night Special · Night Ink Theme |
+| --- | --- |
+| ![v2.6.2 Christmas skin light theme](docs/ui-review/release-262-christmas-light.png) | ![v2.6.2 Christmas skin dark theme](docs/ui-review/release-262-christmas-dark.png) |
 
 | Live Fork-Join Parallel Workflow Graph | Favorite Fonts (`1–9`), Fills & Lettering Controls |
 | --- | --- |
@@ -109,17 +113,17 @@ Built around a monochrome manga-magazine typography grid—clean black, white, a
 
 No Python installation, PyTorch, or manual model folder merging required:
 
-1. **Download & Verify:** Download `ComiTrans-v2.6.0-x64-Setup.exe` and `SHA256SUMS.txt` from the [v2.6.0 Release Page](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.0), and verify the SHA-256 checksum in PowerShell:
+1. **Download & Verify:** Download `ComiTrans-v2.6.2-x64-Setup.exe` and `SHA256SUMS.txt` from the [v2.6.2 Release Page](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.2), and verify the SHA-256 checksum in PowerShell:
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\ComiTrans-v2.6.0-x64-Setup.exe
+   Get-FileHash -Algorithm SHA256 .\ComiTrans-v2.6.2-x64-Setup.exe
    Get-Content .\SHA256SUMS.txt
    ```
 
 2. **Run Setup:** Close any running ComiTrans instance and run Setup.
    - This build is **unsigned**; Windows may display "Unknown publisher"—verify the SHA-256 hash before running.
    - User configuration, imported/downloaded fonts, logs, and default output are stored in `%LOCALAPPDATA%\ComiTrans`, surviving upgrades and uninstalls.
-   - Upgrading from `v2.6.0-pre.1` works in place; legacy MSI/WiX users should uninstall the older entry via Windows *Installed Apps* first; ZIP users can follow the [Migration Guide](docs/RELEASE-v2.6.0.md#windows-installation-verification--migration).
+   - Upgrading from `v2.6.1`, `v2.6.0`, or `v2.6.0-pre.1` works in place; legacy MSI/WiX users should uninstall the older entry via Windows *Installed Apps* first; ZIP users can follow the [Migration Guide](docs/RELEASE-v2.6.2.md#windows-installation-verification--upgrade).
 3. **Configure API & Optional GPU:** CPU inference is ready immediately. Open **Settings** to enter your LLM API key and model. For NVIDIA GPU acceleration, follow the official CUDA 12 / cuDNN 9 links under **Settings → Runtime & Output → GPU setup and downloads** ([GPU Setup Guide](docs/GPU_SETUP.md)).
 
 > [!NOTE]
@@ -158,15 +162,16 @@ You can also double-click `start.bat`. The desktop window paints immediately whi
 ### 2. Context-Aware Translation & Book Workflows
 - **Fork-Join Parallel Pipeline:** Immediately after OCR, sequential reading-order translation and dedicated-thread background inpainting (`repair_comic_page`) run concurrently, reconciling masks on join to skip empty translations. [Context & Parallel Guide](docs/CONTEXT_TRANSLATION.md)
 - **Rolling Context & Resumable Runs:** Carries up to 12 pages / 24,000 serialized chars of context in `.cache/translation-context.json`. Per-page resume is enabled by default to skip completed pages and reuse cached paid translations. [Resume Guide](docs/RESUMABLE_TRANSLATION.md)
-- **Work Terminology & Trial Estimates:** Register consistent series names in `Task → Work terminology` (only the target translation is required; checkpoints fingerprint active project terms only). Run `Trial` on the first 1–3 pages and review token usage & estimated full-book cost in `Translation usage`.
+- **Work Terminology & Trial Estimates:** Register consistent series names in `Task → Work terminology` (only the target translation is required; checkpoints fingerprint active project terms only). Run one-click single-page `Trial` from the bottom bar or `Multi-page trial…` (1–3 pages) from the Task menu, and inspect token usage & estimated full-book cost in `Translation usage`.
+- **Model Temperature & Thinking Level:** Configure translation `temperature` (`0.0–2.0` or model default) and thinking/reasoning level (`Off / Model default / Low / Medium / High`) in Settings with automatic `reasoning_effort` / `thinking` request mapping.
 - **Whole-PDF & CBZ Support:** Import images, recursive folders, PDFs, or `.cbz` archives. PDFs render on demand with a `.comitrans` project index and background lossless export (`*_translated.pdf`); CBZ edits export cleanly back via `File → Export CBZ`. [PDF Editing Guide](docs/PDF_EDITING.md)
-- **Multimodal & SC/TC Switch:** Optional multimodal toggle sends the full page image for visual context (font/size/direction stay local by default); switch Simplified/Traditional Chinese output anytime from the top workbench selector. [Chinese Output Guide](docs/CHINESE_OUTPUT.md)
+- **Multimodal, SC/TC & Watermark Signatures:** Optional multimodal toggle sends the full page image for visual context (font/size/direction stay local by default); switch Simplified/Traditional Chinese anytime from the inspector; configure last-page-only `@ComiTrans` watermark and 3-line left-aligned credit signatures with live preview. [Chinese Output Guide](docs/CHINESE_OUTPUT.md)
 
 ### 3. Typesetting & Retouching Workbench
-- **Flat Menus & Focused Canvas:** Non-nested View, File, Fill, and Font menus keep the canvas clean alongside Continuous Strip mode, single-page wheel isolation, `F2` full-screen editing, and the `Z` zoom tool.
-- **Multi-Select & Cross-Page Style Brush:** Select blocks with `Ctrl`/`Shift` in the list or `Ctrl`-click/`Shift`-drag on the canvas. Use `Pick style`, `Apply style to selected`, `Style brush` (cross-page clipboard, hides drag handles, `Esc` to exit), and `Undo style` without altering text or restored bubbles.
+- **Flat Menus, Bubble Resizing & Flicker-Free Preview:** Non-nested View, File, Fill, and Font menus keep the canvas clean alongside Continuous Strip mode, single-page wheel isolation, `F2` full-screen editing, `Z` zoom tool, canvas drag handles for resizing speech bubbles, and flicker-free live previews.
+- **Multi-Select & Format Painter Toolbar:** Select blocks with `Ctrl`/`Shift` in the list or `Ctrl`-click/`Shift`-drag on the canvas. Use selectable style groups in the format painter toolbar alongside `Pick style`, `Apply style to selected`, `Style brush` (cross-page clipboard, `Esc` to exit), and `Undo style` without altering text or restored bubbles.
 - **Book Transcript & Single-Bubble Retranslation:** Find and replace text across the entire book in `Book transcript`, or re-translate any single block in place with `Retranslate`.
-- **Precision Canvas Tools:** Manual bubble box creation, canvas/strip eyedropper color picking, undoable custom RGB/Hex fills, background selection repair, and reversible per-bubble original restoration (`Restore bubble`).
+- **Precision Retouch & Canvas Tools:** Repair brush, rectangle, lasso, and magic wand selections, color paintbrush (eyedropper & straight lines), ellipse and custom RGB/Hex fills, halftone screentone tool, adjustable original-image overlay, manual bubble boxes, reversible per-bubble original restoration (`Restore bubble`), and ordered per-page undo/redo history.
 - **15 Font Categories & Offline Font Library:** Automatic classification across 15 manga styles with 3x Lanczos supersampling, stretch (`10–400%`), rotation (`±180°`), manual outline stroke (`0–30 px`), 9 pinned favorite font slots (`1–9` shortcuts), 10 bundled TC manga font families, Swei B2/Toothpaste Black faces, and **2,056 Google Fonts families** downloadable on demand for offline use. [Font Library](docs/FONT_LIBRARY.md) · [Custom Fonts](docs/CUSTOM_FONTS.md)
 
 ### 4. Diagnostics, Safe Control & Update Checks
@@ -216,7 +221,7 @@ Load Images / PDF / CBZ ──▶ Bubble & Text Detection ──▶ Source OCR
 
 | Topic | Link | Topic | Link |
 | --- | --- | --- | --- |
-| **v2.6.0 Release & Migration** | [RELEASE-v2.6.0.md](docs/RELEASE-v2.6.0.md) | **Windows Packaging & Signing** | [WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md) |
+| **v2.6.2 Release & Upgrade** | [RELEASE-v2.6.2.md](docs/RELEASE-v2.6.2.md) | **Windows Packaging & Signing** | [WINDOWS_INSTALLER.md](docs/WINDOWS_INSTALLER.md) |
 | **Context & Parallel Pipeline** | [CONTEXT_TRANSLATION.md](docs/CONTEXT_TRANSLATION.md) | **Multilingual & Custom OCR** | [MULTILINGUAL_OCR.md](docs/MULTILINGUAL_OCR.md) |
 | **PDF Editing & Export** | [PDF_EDITING.md](docs/PDF_EDITING.md) | **Font Library & Custom Fonts** | [FONT_LIBRARY.md](docs/FONT_LIBRARY.md) · [CUSTOM_FONTS.md](docs/CUSTOM_FONTS.md) |
 | **Live Preview & Performance** | [EDITOR_LIVE_PREVIEW.md](docs/EDITOR_LIVE_PREVIEW.md) · [EDITOR_PERFORMANCE.md](docs/EDITOR_PERFORMANCE.md) | **Architecture & Changelog** | [ARCHITECTURE.md](docs/ARCHITECTURE.md) · [CHANGELOG.md](CHANGELOG.md) |
@@ -231,7 +236,7 @@ Load Images / PDF / CBZ ──▶ Bubble & Text Detection ──▶ Source OCR
 #### Translation Fonts, Alignment & Watermark
 - **Imports & Offline Catalog:** Import multiple `TTF / OTF / TTC / OTC` files into `user_fonts/` without installing them system-wide, or browse/download **2,056 Google Fonts families** on demand. Also bundles **10 Traditional Chinese manga font families (12 faces)** ([list](docs/TRADITIONAL_MANGA_FONTS.md)) and Swei B2/Toothpaste Black faces ([licenses](comic-translate-ai/font_file/Manga/README.md)), all with per-glyph fallback.
 - **Vertical Alignment & Hard Breaks:** Choose top/center/bottom column alignment under **排版与位置**; press `Enter` or click **插入换行** to preserve blank lines/columns; choose black-on-white or white-on-black outline presets.
-- **Watermark Toggle:** A subtle translucent `@ComiTrans` Skribble wordmark is enabled by default in the bottom-right corner; uncheck **Add @ComiTrans Watermark** in Settings (first tab) to disable persistently. Cleaned canvases stay unmarked.
+- **Watermark & Credit Signatures:** A subtle translucent `@ComiTrans` Skribble wordmark is enabled by default in the bottom-right corner; in Settings (first tab) you can disable it, restrict it to the last page only, or enable a live-previewed 3-line left-aligned credit signature (Translator / Typesetter / Proofreader). Cleaned canvases always remain unmarked.
 
 #### Custom OCR Protocol
 Configure independent OCR endpoints, keys, and timeouts (default 60s, range 1–300s) in Settings:
@@ -301,13 +306,16 @@ ComiTrans
 
 </details>
 
-<details>
-<summary>Recent Release Summaries (v2.6.0 / v2.5.2 / v2.5.1 / v2.5.0)</summary>
+<a id="changelog"></a>
 
+<details>
+<summary>Recent Release Summaries (v2.6.2 / v2.6.1 / v2.6.0 / v2.5.2 / v2.5.1)</summary>
+
+- **v2.6.2 (2026-12-18):** Redesigned desktop workspace and collapsible right inspector, **Snowy Night Special** Christmas seasonal skin (Paper & Night Ink, auto-active Dec 20 – Dec 30 or manual toggle), speech bubble resize handles and format painter toolbar, flicker-free live preview, translation model temperature & thinking level options, last-page watermark toggle, and left-aligned credit signatures. [Release notes](docs/RELEASE-v2.6.2.md)
+- **v2.6.1 (2026-12-07):** Added repair brush, rectangle, lasso, and magic wand selections, paintbrush (eyedropper & straight strokes), ellipse/color-wheel fills, halftone screentone tool, adjustable original-image overlay, double-click text editing, ordered per-page undo/redo, and wide-window navigation label fix. [Release notes](docs/RELEASE-v2.6.1.md)
 - **v2.6.0 (2026-11-23):** Single-file Windows x64 NSIS Setup with bundled models, isolated subprocess model warm-up, quiet stable update indicator, Work Terminology, 1–3 page Trial runs & token/cost estimation, CBZ import/export, flat editor menus, block multi-select & cross-page Style Brush/undo, Book Transcript search/replace, single-bubble Retranslate, and 60fps monochrome motion across Paper & Night Ink themes. [Release notes](docs/RELEASE-v2.6.0.md)
 - **v2.5.2 (2026-11-17):** Rolling cross-page translation context with cache retention, OCR-forked sequential translation ∥ background repair Fork-Join pipeline, live workflow topology visualizer & per-page matrix, manual bubble frames, eyedropper & RGB fills, 9-slot favorite fonts (`1–9`), stretch/rotation/outline presets, deferred post-first-paint warmup, and fractional PDF export fixes. [Release notes](docs/RELEASE-v2.5.2.md)
 - **v2.5.1 (2026-11-10):** Night Ink dark theme, canvas click selection, draggable right inspector splitter, `F2` full-screen editor, `Z` zoom HUD, CUDA toggle guidance, CharSpot Small default Japanese OCR, and white-bubble fallback fill. [Release notes](docs/RELEASE-v2.5.1.md)
-- **v2.5.0 (2026-11-02):** Image-based PDF workflow & lossless export, native-resolution tiled inpainting, bounded streaming pipeline, per-page resume, and reversible per-bubble restoration. [Release notes](docs/RELEASE-v2.5.0.md)
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete version history back to v1.x.
 
@@ -318,10 +326,10 @@ See [CHANGELOG.md](CHANGELOG.md) for the complete version history back to v1.x.
 ## FAQ
 
 **1. Do releases require Python or PyTorch?**
-No. The v2.6.0 Windows Setup bundles the runtime, fonts, and default ONNX models for out-of-the-box CPU inference. For NVIDIA GPU acceleration, follow the in-app links under Settings → Runtime & Output to install a compatible NVIDIA driver, CUDA 12, and cuDNN 9.
+No. Windows Setup bundles the runtime, fonts, and default ONNX models for out-of-the-box CPU inference. For NVIDIA GPU acceleration, follow the in-app links under Settings → Runtime & Output to install a compatible NVIDIA driver, CUDA 12, and cuDNN 9.
 
 **2. Where do models go?**
-The v2.6.0 Setup installs default models automatically alongside the app. Korean/English OCR models can be downloaded via `scripts/download_ocr_models.py` or copied from legacy packs; older ZIP releases keep models in `ComiTrans\comic-translate-ai\models\`.
+Setup installs default models automatically alongside the app. Korean/English OCR models can be downloaded via `scripts/download_ocr_models.py` or copied from legacy packs; older ZIP releases keep models in `ComiTrans\comic-translate-ai\models\`.
 
 **3. Why is English text not translated in Japanese mode?**
 Japanese local mode intentionally preserves detector-labeled English blocks and high-Latin-ratio OCR output. For English manga/comics, switch Source Language to English; Korean, English, and Custom OCR modes translate English regions normally (automatic mixed-language routing is not enabled).
