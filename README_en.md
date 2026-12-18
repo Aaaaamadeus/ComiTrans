@@ -38,13 +38,13 @@ ComiTrans is a pure-local PySide6 desktop client for manga translation and Chine
 ## v2.6.2 Overview
 
 > [!NOTE]
-> v2.6.2 refreshes the desktop workspace with a collapsible right inspector, introduces the **Snowy Night Special** Christmas seasonal skin, upgrades editor speech-bubble resize handles, format painter toolbar, and flicker-free live preview, and adds translation **model temperature & thinking level** options plus **last-page watermark** and **left-aligned credit signature** settings.
+> v2.6.2 refreshes the desktop workspace with a collapsible right inspector, introduces the **Snowy Night Special** Christmas seasonal skin with 60 FPS rendering optimizations, adds an in-dialog GitHub Release notes viewer to the update reminder, and upgrades speech-bubble resizing, format painter controls, flicker-free live preview, translation model temperature/thinking options, and last-page watermark signatures.
 > [Release Notes & Upgrade Guide](docs/RELEASE-v2.6.2.md) · [Download v2.6.2 Setup](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.2) · [Full Changelog](CHANGELOG.md)
 
 | Area | Summary of Changes |
 | --- | --- |
-| **Workspace & Collapsible Inspector** | Redesigned brand top bar, collapsible right `settingsInspector`, streamlined bottom action bar & log drawer, one-click single-page `Trial` alongside `Multi-page trial…` in the Task menu, pause/resume state handling, and safe `theme_changed` widget cleanup. |
-| **Christmas Skin ("Snowy Night Special")** | Configurable as `Follow season` (auto-active **Dec 20 – Dec 30**), `Always on`, or `Off` across both Paper and Night Ink themes—featuring pine garlands, festive Fork-Join pipeline lights, Santa hats, crystalline snowfall, completion confetti, and holiday icons/illustrations. |
+| **Workspace & Update Notes Dialog** | Redesigned brand top bar, collapsible right `settingsInspector`, streamlined bottom action bar & log drawer, one-click single-page `Trial` alongside `Multi-page trial…`; clicking the `Update` reminder now loads and displays the localized GitHub Release notes directly in the dialog. |
+| **Christmas Skin & 60 FPS Motion** | Adds **Snowy Night Special** (`Follow season` Dec 20–30, `Always on`, or `Off` across Paper & Night Ink); introduces incremental `QRegion` dirty-rect snowfall/garland repainting, cached DPR-aware backdrops/sprites/SVGs, and `Qt.PreciseTimer` for smooth 60 FPS animations. |
 | **Bubble Resize, Format Painter & Live Preview** | Drag canvas handles to resize selected speech bubbles, pick typography style groups from the format painter toolbar, and enjoy flicker-free live preview rendering. |
 | **Model Temperature, Thinking & Signatures** | Configure translation `temperature` (`0.0–2.0`) and thinking level (`Off / Model default / Low / Medium / High`) with automatic `reasoning_effort` / `thinking` adaptation; limit `@ComiTrans` watermark to the last page and preview customizable 3-line left-aligned credit signatures. |
 
@@ -123,7 +123,7 @@ No Python installation, PyTorch, or manual model folder merging required:
 2. **Run Setup:** Close any running ComiTrans instance and run Setup.
    - This build is **unsigned**; Windows may display "Unknown publisher"—verify the SHA-256 hash before running.
    - User configuration, imported/downloaded fonts, logs, and default output are stored in `%LOCALAPPDATA%\ComiTrans`, surviving upgrades and uninstalls.
-   - Upgrading from `v2.6.1`, `v2.6.0`, or `v2.6.0-pre.1` works in place; legacy MSI/WiX users should uninstall the older entry via Windows *Installed Apps* first; ZIP users can follow the [Migration Guide](docs/RELEASE-v2.6.2.md#windows-installation-verification--upgrade).
+   - Upgrading from `v2.6.1`, `v2.6.0`, or `v2.6.0-pre.1` works in place; legacy MSI/WiX users should uninstall the older entry via Windows *Installed Apps* first; ZIP users can follow the [Migration Guide](docs/RELEASE-v2.6.2.md#windows-installation-and-upgrade).
 3. **Configure API & Optional GPU:** CPU inference is ready immediately. Open **Settings** to enter your LLM API key and model. For NVIDIA GPU acceleration, follow the official CUDA 12 / cuDNN 9 links under **Settings → Runtime & Output → GPU setup and downloads** ([GPU Setup Guide](docs/GPU_SETUP.md)).
 
 > [!NOTE]
@@ -176,7 +176,7 @@ You can also double-click `start.bat`. The desktop window paints immediately whi
 
 ### 4. Diagnostics, Safe Control & Update Checks
 - **Character-Reveal Logs & AI Diagnostics:** Logs write to `Log/app.log`; Diagnostics gathers environment info, model paths, and stack traces with one-click diagnosis prompts and multi-turn AI troubleshooting.
-- **Safe Cancellation & Quiet Update Check:** Stopping waits gracefully for in-flight pages without scheduling new ones. Startup checks GitHub for newer stable releases and surfaces a compact `Update` button beside `Models ready` when available.
+- **Safe Cancellation & Quiet Update Check:** Stopping waits gracefully for in-flight pages without scheduling new ones. Startup checks GitHub for newer stable releases and surfaces a compact `Update` button beside `Models ready` when available, opening a dialog that displays the release's localized What's New notes.
 
 ---
 
@@ -311,7 +311,7 @@ ComiTrans
 <details>
 <summary>Recent Release Summaries (v2.6.2 / v2.6.1 / v2.6.0 / v2.5.2 / v2.5.1)</summary>
 
-- **v2.6.2 (2026-12-18):** Redesigned desktop workspace and collapsible right inspector, **Snowy Night Special** Christmas seasonal skin (Paper & Night Ink, auto-active Dec 20 – Dec 30 or manual toggle), speech bubble resize handles and format painter toolbar, flicker-free live preview, translation model temperature & thinking level options, last-page watermark toggle, and left-aligned credit signatures. [Release notes](docs/RELEASE-v2.6.2.md)
+- **v2.6.2 (2026-12-18):** Redesigned desktop workspace and collapsible right inspector, **Snowy Night Special** Christmas seasonal skin (Paper & Night Ink, auto-active Dec 20 – Dec 30 or manual toggle), 60 FPS animation incremental-dirty-region & caching optimizations, in-dialog GitHub Release notes viewer on update prompts, speech bubble resize handles and format painter toolbar, flicker-free live preview, translation model temperature & thinking level options, last-page watermark toggle, and left-aligned credit signatures. [Release notes](docs/RELEASE-v2.6.2.md)
 - **v2.6.1 (2026-12-07):** Added repair brush, rectangle, lasso, and magic wand selections, paintbrush (eyedropper & straight strokes), ellipse/color-wheel fills, halftone screentone tool, adjustable original-image overlay, double-click text editing, ordered per-page undo/redo, and wide-window navigation label fix. [Release notes](docs/RELEASE-v2.6.1.md)
 - **v2.6.0 (2026-11-23):** Single-file Windows x64 NSIS Setup with bundled models, isolated subprocess model warm-up, quiet stable update indicator, Work Terminology, 1–3 page Trial runs & token/cost estimation, CBZ import/export, flat editor menus, block multi-select & cross-page Style Brush/undo, Book Transcript search/replace, single-bubble Retranslate, and 60fps monochrome motion across Paper & Night Ink themes. [Release notes](docs/RELEASE-v2.6.0.md)
 - **v2.5.2 (2026-11-17):** Rolling cross-page translation context with cache retention, OCR-forked sequential translation ∥ background repair Fork-Join pipeline, live workflow topology visualizer & per-page matrix, manual bubble frames, eyedropper & RGB fills, 9-slot favorite fonts (`1–9`), stretch/rotation/outline presets, deferred post-first-paint warmup, and fractional PDF export fixes. [Release notes](docs/RELEASE-v2.5.2.md)

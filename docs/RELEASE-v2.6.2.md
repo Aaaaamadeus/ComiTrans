@@ -1,35 +1,31 @@
 # ComiTrans v2.6.2
 
-ComiTrans v2.6.2 现已发布。本次更新重塑了桌面主工作区与可折叠右侧检查器，推出圣诞季节限定皮肤 **「雪夜特刊」**，优化了精修画布的气泡拖拽缩放、快捷格式刷工具栏与去闪烁热预览，并新增翻译模型**温度与思考等级**配置以及**末页水印与左对齐汉化署名**控制。
+ComiTrans v2.6.2 现已发布。本次更新重塑了桌面主工作区与可折叠右侧检查器，推出圣诞季节限定皮肤 **「雪夜特刊」**，全面优化 60 FPS 画面动效流畅度，在更新提醒弹窗中支持直接查看 Release 更新内容，并新增精修气泡缩放/格式刷工具栏、翻译模型温度与思考等级以及末页水印与汉化署名设置。
 
-[核心功能更新](#一核心功能更新) · [Windows 安装与升级](#二windows-安装校验与升级迁移) · [English Release Notes](#english) · [v2.6.2 发布页](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.2)
+[更新内容](#更新内容) · [Windows 安装与升级](#windows-安装与升级) · [English](#english) · [v2.6.2 发布页](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.2)
+
+<!-- release-notes:zh:start -->
+## 更新内容
 
 | 模块 | 主要更新 |
 | --- | --- |
-| **桌面工作区与检查器重构** | 全新顶栏品牌导航、右侧可折叠参数检查器、精简底部操作栏与可收起日志抽屉；主操作栏支持单页一键「试译」，任务菜单保留 1–3 页独立「多页试译…」，新增暂停/继续状态管理与组件销毁信号清理。 |
-| **圣诞限定皮肤「雪夜特刊」** | 支持「跟随季节（12 月 20 日–30 日自动生效）/ 始终开启 / 关闭」三种模式，完整适配纸白与夜墨双主题；带来松枝花环、彩灯流水线、圣诞帽徽章、结晶飘雪、完工彩带、圣诞图标与扉页插画。 |
-| **精修气泡缩放、格式刷与去闪烁** | 画布选中气泡支持拖拽缩放手柄调整框体尺寸；新增格式刷分组工具栏按需复制/应用排版样式；修复实时预览更新时的气泡闪烁问题。 |
-| **模型温度与思考等级** | 设置页新增可配置的 `temperature`（`0.0–2.0` 或模型默认）与思考等级（`关闭 / 模型默认 / 低 / 中 / 高`），自动适配 `reasoning_effort` 与 `thinking` 接口参数。 |
-| **末页水印与汉化署名** | 支持仅在末页添加 `@ComiTrans` 水印，并可在设置中启用左对齐三行汉化署名（翻译 / 嵌字 / 校对）及实时排版预览。 |
+| **桌面工作区与检查器重构** | 全新顶栏品牌导航、右侧可折叠参数检查器、精简底部操作栏与可收起日志抽屉；主操作栏支持单页一键「试译」，任务菜单保留 1–3 页独立「多页试译…」，完善暂停/继续状态管理。 |
+| **圣诞限定皮肤「雪夜特刊」** | 支持「跟随季节（12 月 20 日–30 日自动生效）/ 始终开启 / 关闭」三种模式，完整适配纸白与夜墨双主题；带来松枝花环、彩灯流水线、圣诞帽徽章、结晶飘雪、完工彩带与专属图标插画。 |
+| **60 FPS 画面动效流畅度优化** | 为飘雪与花环引入增量脏区域（`QRegion`）重绘、静态背景/松枝/SVG 光栅缓存与 6 对称雪花精灵缓存，全局 16 ms 动效启用 `Qt.PreciseTimer` 并精简事件过滤器热路径，大幅降低 CPU 占用并恢复满帧体验。 |
+| **精修气泡缩放、格式刷与去闪烁** | 选中气泡支持画布拖拽手柄缩放；工具栏新增格式刷分组按需复制/应用排版样式；修复实时预览更新时的气泡闪烁问题。 |
+| **模型温度、思考等级与署名** | 设置页新增模型 `temperature`（`0.0–2.0`）与思考等级（`关闭 / 模型默认 / 低 / 中 / 高`）选项；新增仅末页添加 `@ComiTrans` 水印开关与左对齐三行汉化署名实时预览。 |
+| **更新弹窗内联查看更新内容** | 点击顶栏「有更新」提醒时，弹窗自动拉取并滚动展示对应 GitHub Release 的更新内容摘要（按当前界面语言自动匹配中/英段落）。 |
 
----
+### 1. 桌面工作区、折叠检查器与更新内容预览
 
-## 一、核心功能更新
+- **清晰的三栏布局与折叠检查器**：重构「自动处理」主界面，顶部引入全新品牌导航栏，右侧参数整合进可随时收起/展开的折叠检查器（语言与输出、字体与排版、翻译上下文），为漫画队列与画布留出更宽敞的视野。
+- **底部操作栏与日志抽屉**：统一底部状态指示、可收起日志抽屉与操作区；主按钮「试译」支持对当前选中页一键试译，任务菜单中保留「多页试译…」入口（1–3 页独立隔离试译与整本费用预估），并优化运行中的暂停/继续状态切换。
+- **更新提醒直接查看更新日志**：点击「有更新」打开更新提示小窗口时，直接拉取并渲染最新 GitHub Release 的更新内容部分，无需跳转浏览器即可快速了解版本变化。
 
-### 1. 桌面工作区、折叠检查器与状态栏重构
+### 2. 圣诞季节限定皮肤「雪夜特刊」与 60 FPS 渲染优化
 
-- **清晰的三栏布局与折叠检查器**：重构「自动处理」主界面，顶部引入全新品牌导航栏，右侧参数统一整合进可随时收起/展开的折叠检查器（语言与输出、字体与排版、翻译上下文），为漫画队列与画布留出更宽敞的视野。
-- **底部操作栏与日志抽屉**：统一底部状态指示、可收起日志抽屉与操作区；主按钮「试译」支持对当前选中页一键试译，任务菜单中保留「多页试译…」入口（1–3 页独立隔离试译与整本费用预估），并优化运行中的暂停/继续按钮状态切换。
-- **稳定性改进**：为 `theme_changed` 主题切换事件引入弱引用与组件销毁自动解绑机制，避免窗口或子面板关闭后触发残留信号回调。
-
-### 2. 圣诞季节限定皮肤「雪夜特刊」
-
-- **自动季节触发与随时切换**：在「设置 → 翻译服务 → 季节皮肤」中支持「跟随季节」「始终开启」「关闭」切换。在默认「跟随季节」模式下，系统会在 **12 月 20 日至 12 月 30 日** 自动呈现「雪夜特刊」，也可随时手动开启体验或一键关闭。
-- **纸白 / 夜墨双主题深度适配**：涵盖顶部松枝花环、带节日彩灯的 Fork-Join 流水线节点、侧栏雪景插画、结晶飘雪叠加、批处理完工彩带动画、专属圣诞 SVG 图标与圣诞应用图标；皮肤仅装饰客户端界面，不影响漫画原图与导出结果。
-
-| 常规纸白主题 · 重构工作台与折叠检查器 | 圣诞「雪夜特刊」夜墨主题 · 节日工作台 |
-| --- | --- |
-| ![v2.6.2 纸白主题工作台](https://raw.githubusercontent.com/Aaaaamadeus/ComiTrans/v2.6.2/docs/ui-review/release-262-light.png) | ![v2.6.2 圣诞雪夜特刊夜墨主题](https://raw.githubusercontent.com/Aaaaamadeus/ComiTrans/v2.6.2/docs/ui-review/release-262-christmas-dark.png) |
+- **自动季节触发与随时切换**：在「设置 → 翻译服务 → 季节皮肤」中支持「跟随季节」「始终开启」「关闭」切换。在默认「跟随季节」模式下，系统会在 **12 月 20 日至 12 月 30 日** 自动呈现「雪夜特刊」，也可随时手动开启体验或一键关闭；皮肤仅装饰客户端界面，不影响漫画原图与导出结果。
+- **重绘性能全面优化**：将飘雪改为增量脏区域重绘与雪花精灵缓存，将花环松枝、空状态插画背景、画布外边距装饰与皮肤 SVG 图标缓存为 DPR 适配光栅图层，全界面 16 ms 动效升级为 `Qt.PreciseTimer` 并修复组件销毁时的 `theme_changed` 信号残留监听，消除高分辨率及圣诞模式下的掉帧现象。
 
 ### 3. 精修画布交互升级
 
@@ -37,20 +33,19 @@ ComiTrans v2.6.2 现已发布。本次更新重塑了桌面主工作区与可折
 - **格式刷分组工具栏**：工具栏提供可勾选的格式刷样式分组，可按需只同步字体、颜色、描边或排版对齐等选定属性，跨气泡批量统一风格更高效。
 - **去闪烁实时预览**：优化编辑与预览重绘路径，消除调节文字、样式或选区时的气泡画面闪烁，保持修图工具、格式刷与水印/署名叠加稳定显示。
 
-### 4. 翻译模型温度与思考等级
+### 4. 翻译模型温度、思考等级与末页水印署名
 
-- **模型参数精细控制**：在「设置 → 翻译服务」新增 **模型温度（Temperature）** 与 **思考等级（Thinking Level）** 选项。
-  - **温度**：支持留空沿用模型默认，或在 `0.0–2.0` 之间按需自定义，兼顾严谨直译与口语润色。
-  - **思考等级**：支持 **关闭（省 token，默认）**、**模型默认（不传参数）**、**低**、**中**、**高** 五档，自动按服务商接口规范映射为 `reasoning_effort`（OpenAI / Gemini / OpenRouter）或 `thinking` 参数，完整覆盖中文 / English / 日本語三语界面。
+- **模型温度与思考等级**：在「设置 → 翻译服务」新增 `temperature`（`0.0–2.0` 或留空沿用模型默认）与 **思考等级**（`关闭（省 token，默认） / 模型默认 / 低 / 中 / 高`），自动适配 `reasoning_effort`（OpenAI / Gemini / OpenRouter）与 `thinking` 参数，完整覆盖中/英/日三语界面。
+- **末页水印与左对齐汉化署名**：支持选择仅在整本/批次最后一页添加 `@ComiTrans` 水印，并可在水印旁启用左对齐三行署名（`翻译 / 嵌字 / 校对`），默认翻译署名读取当前模型名、嵌字格式化为 `ComiTrans` 或 `ComiTrans+自定义名`，支持设置页实时预览。
+<!-- release-notes:zh:end -->
 
-### 5. 末页水印与左对齐汉化署名
-
-- **末页水印选项**：支持选择仅在整本/批次最后一页添加 `@ComiTrans` 水印，减少正文字画遮挡。
-- **自定义三行汉化署名**：支持在水印旁启用左对齐三行署名（`翻译 / 嵌字 / 校对`），翻译署名默认读取当前模型名称，嵌字自动格式化为 `ComiTrans` 或 `ComiTrans+自定义名`，并在设置页提供实时预览。
+| 常规纸白主题 · 重构工作台与折叠检查器 | 圣诞「雪夜特刊」夜墨主题 · 节日工作台 |
+| --- | --- |
+| ![v2.6.2 纸白主题工作台](https://raw.githubusercontent.com/Aaaaamadeus/ComiTrans/v2.6.2/docs/ui-review/release-262-light.png) | ![v2.6.2 圣诞雪夜特刊夜墨主题](https://raw.githubusercontent.com/Aaaaamadeus/ComiTrans/v2.6.2/docs/ui-review/release-262-christmas-dark.png) |
 
 ---
 
-## 二、Windows 安装、校验与升级迁移
+## Windows 安装与升级
 
 ### 下载与校验
 
@@ -86,17 +81,18 @@ Get-Content .\SHA256SUMS.txt
 
 ## English
 
-ComiTrans v2.6.2 refreshes the main desktop workspace with a collapsible inspector, debuts the **Snowy Night Special** Christmas seasonal skin, upgrades editor bubble resizing, format painter controls, and flicker-free live preview, and adds translation **model temperature & thinking level** controls alongside **last-page watermark** and **left-aligned credit signature** settings.
-
+<!-- release-notes:en:start -->
 ### What's New
 
-- **Redesigned Workspace, Collapsible Inspector & Status Bar:** Introduces a cleaner brand top bar, a collapsible right-hand `settingsInspector` (Language & Output, Font & Layout, Translation Context), a streamlined bottom action bar with a collapsible log drawer, one-click single-page **Trial** on the main bar (with **Multi-page trial…** preserved in the Task menu), pause/resume button state management, and automatic `theme_changed` signal cleanup on widget destruction.
-- **Christmas Seasonal Skin ("Snowy Night Special"):** Configurable under Settings as **Follow season** (automatically active **Dec 20 – Dec 30**), **Always on**, or **Off**, crafted for both Paper (light) and Night Ink (dark) themes with pine garlands, festive Fork-Join pipeline lights, Santa hat badges, crystalline snowfall, completion confetti, and custom holiday icons and illustrations. Exported manga images remain completely unaffected.
-- **Speech Bubble Resize Handles, Format Painter Toolbar & Flicker-Free Preview:** Resize selected speech bubbles directly via canvas handles, copy/apply selected typography groups from the format painter toolbar, and enjoy flicker-free live preview updates while preserving retouch tools, watermarks, and signatures.
-- **Model Temperature & Thinking Level Options:** Configure `temperature` (`0.0–2.0` or model default) and thinking/reasoning level (**Off** [default, saves tokens], **Model default**, **Low**, **Medium**, **High**) in Settings, automatically adapting between `reasoning_effort` (OpenAI / Gemini / OpenRouter) and `thinking` payloads with full Chinese / English / Japanese UI localization.
-- **Last-Page Watermark & Left-Aligned Signature:** Optionally limit the `@ComiTrans` watermark to the final page and add a customizable 3-line left-aligned credit signature (Translator / Typesetter / Proofreader) with a live preview in Settings.
+- **Redesigned Workspace & Collapsible Inspector:** Introduces a cleaner brand top bar, a collapsible right-hand `settingsInspector` (Language & Output, Font & Layout, Translation Context), a streamlined bottom action bar with a collapsible log drawer, one-click single-page **Trial** on the main bar (with **Multi-page trial…** in the Task menu), and pause/resume button state management.
+- **Christmas Seasonal Skin ("Snowy Night Special"):** Configurable in Settings as **Follow season** (auto-active **Dec 20 – Dec 30**), **Always on**, or **Off**, crafted for both Paper (light) and Night Ink (dark) themes with pine garlands, festive Fork-Join pipeline lights, Santa hats, crystalline snowfall, completion confetti, and custom holiday icons and illustrations. Exported manga images stay untouched.
+- **60 FPS Animation & Rendering Optimization:** Uses incremental `QRegion` dirty-rect updates for snowfall and breathing garland bulbs, caches static pine garlands, empty-stage backdrops, canvas margin decor, snowflake sprites, and skin SVGs into DPR-aware pixmaps, upgrades active 16 ms animations to `Qt.PreciseTimer`, and cleans up `theme_changed` listeners on widget destruction.
+- **In-Dialog Release Notes Viewer:** Clicking the **Update** reminder now fetches and displays the localized **What's New** section from the GitHub Release notes directly inside the update dialog.
+- **Speech Bubble Resizing, Format Painter & Flicker-Free Preview:** Drag canvas handles to resize selected speech bubbles, apply selected style groups from the format painter toolbar, and enjoy flicker-free live preview updates.
+- **Model Temperature, Thinking Level & Watermark Signatures:** Configure translation `temperature` (`0.0–2.0` or model default) and thinking level (**Off** [default, saves tokens], **Model default**, **Low**, **Medium**, **High**) with automatic `reasoning_effort` / `thinking` adaptation; optionally restrict the `@ComiTrans` watermark to the last page and preview a 3-line left-aligned credit signature.
+<!-- release-notes:en:end -->
 
-### Windows Installation, Verification & Upgrade
+### Windows Installation and Upgrade
 
 Download `ComiTrans-v2.6.2-x64-Setup.exe` and `SHA256SUMS.txt` from the [v2.6.2 Release Page](https://github.com/Aaaaamadeus/ComiTrans/releases/tag/v2.6.2). The all-in-one solid-LZMA installer bundles the desktop app, Chinese fonts, and default ONNX detection, OCR, and inpainting models for out-of-the-box CPU inference.
 
