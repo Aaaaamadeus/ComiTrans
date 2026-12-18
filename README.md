@@ -1,4 +1,4 @@
-![ComiTrans 漫画自动汉化工作台](docs/images/comitrans-hero-v2.png)
+![ComiTrans 漫画自动汉化工作台](docs/images/comitrans-christmas.png)
 
 <div align="center">
 
