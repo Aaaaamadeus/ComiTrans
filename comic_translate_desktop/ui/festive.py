@@ -32,6 +32,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPolygonF,
     QRadialGradient,
     QRegion,
@@ -159,6 +160,41 @@ def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
     return QSvgRenderer(path_str)
 
 
+def _painter_dpr(painter: QPainter) -> float:
+    dev = painter.device()
+    if dev is not None and hasattr(dev, 'devicePixelRatioF'):
+        return max(1.0, float(dev.devicePixelRatioF()))
+    return 1.0
+
+
+@lru_cache(maxsize=128)
+def _cached_svg_pixmap(path_str: str, w_px: int, h_px: int) -> QPixmap:
+    renderer = _cached_svg_renderer(path_str)
+    pix = QPixmap(max(1, w_px), max(1, h_px))
+    pix.fill(Qt.transparent)
+    if renderer.isValid():
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        renderer.render(p, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+        p.end()
+    return pix
+
+
+def _render_skin_svg_cached(painter: QPainter, name: str, rect: QRectF, *, skin: str = 'christmas') -> bool:
+    path = skin_icon_path(name, mode=theme_name(), skin=skin, fallback=False)
+    if path is None:
+        return False
+    dpr = _painter_dpr(painter)
+    w_px = max(1, int(round(rect.width() * dpr)))
+    h_px = max(1, int(round(rect.height() * dpr)))
+    pix = _cached_svg_pixmap(str(path), w_px, h_px)
+    if pix.isNull():
+        return False
+    painter.drawPixmap(rect, pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+    return True
+
+
 def _skin_svg_renderer(name: str, *, skin: str = 'christmas') -> QSvgRenderer | None:
     path = skin_icon_path(name, mode=theme_name(), skin=skin, fallback=False)
     if path is None:
@@ -194,9 +230,7 @@ def _draw_santa_hat(
         painter.setBrush(_with_alpha(sh_col, 72 if dark else 34))
         painter.drawEllipse(QPointF(0.0, h * 0.16), w * 0.42, h * 0.24)
 
-    renderer = _skin_svg_renderer('santa-hat')
-    if renderer is not None:
-        renderer.render(painter, local)
+    if _render_skin_svg_cached(painter, 'santa-hat', local):
         painter.restore()
         return
 
@@ -246,9 +280,7 @@ def _draw_holly_sprig(painter: QPainter, rect: QRectF, *, angle_deg: float = 0.0
     if angle_deg:
         painter.rotate(angle_deg)
 
-    renderer = _skin_svg_renderer('holly')
-    if renderer is not None:
-        renderer.render(painter, local)
+    if _render_skin_svg_cached(painter, 'holly', local):
         painter.restore()
         return
 
@@ -278,9 +310,7 @@ def _draw_mini_bow(painter: QPainter, rect: QRectF) -> None:
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    renderer = _skin_svg_renderer('bow')
-    if renderer is not None:
-        renderer.render(painter, rect)
+    if _render_skin_svg_cached(painter, 'bow', rect):
         painter.restore()
         return
 
@@ -322,9 +352,7 @@ def _draw_hanging_bauble_bubble(painter: QPainter, rect: QRectF) -> None:
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    renderer = _skin_svg_renderer('bauble-bubble')
-    if renderer is not None:
-        renderer.render(painter, rect)
+    if _render_skin_svg_cached(painter, 'bauble-bubble', rect):
         painter.restore()
         return
 
@@ -382,6 +410,60 @@ def _draw_snowflake_vector(
         painter.setPen(QPen(color, max(0.7, radius * 0.16), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         painter.setBrush(core_color if core_color is not None else _with_alpha(color, 130))
         painter.drawPolygon(diamond)
+
+
+_SNOWFLAKE_ANGLE_STEPS = 12
+_SNOWFLAKE_SECTOR = math.pi / 3.0
+
+
+@lru_cache(maxsize=256)
+def _cached_snowflake_sprite(
+    rad_q: int,
+    ang_idx: int,
+    dpr_tenth: int,
+    rgba: int,
+    core_rgba: int,
+) -> tuple[QPixmap, float]:
+    radius = rad_q / 4.0
+    dpr = max(1.0, dpr_tenth / 10.0)
+    half_logical = float(math.ceil(radius + 2.0))
+    size_logical = half_logical * 2.0
+    px_size = max(2, int(round(size_logical * dpr)))
+    pix = QPixmap(px_size, px_size)
+    pix.fill(Qt.transparent)
+    pix.setDevicePixelRatio(dpr)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    angle_rad = (ang_idx / float(_SNOWFLAKE_ANGLE_STEPS)) * _SNOWFLAKE_SECTOR
+    _draw_snowflake_vector(
+        p,
+        half_logical,
+        half_logical,
+        radius,
+        QColor.fromRgba(rgba),
+        angle_rad,
+        core_color=QColor.fromRgba(core_rgba),
+    )
+    p.end()
+    return pix, half_logical
+
+
+def _draw_snowflake_sprite(
+    painter: QPainter,
+    cx: float,
+    cy: float,
+    radius: float,
+    color: QColor,
+    angle_rad: float = 0.0,
+    core_color: QColor | None = None,
+) -> None:
+    """Blit a DPR-aware pre-rendered 6-fold symmetric snowflake sprite."""
+    rad_q = max(4, int(round(radius * 4.0)))
+    ang_idx = int(round(((angle_rad % _SNOWFLAKE_SECTOR) / _SNOWFLAKE_SECTOR) * _SNOWFLAKE_ANGLE_STEPS)) % _SNOWFLAKE_ANGLE_STEPS
+    dpr_tenth = max(10, int(round(_painter_dpr(painter) * 10.0)))
+    core = core_color if core_color is not None else _with_alpha(color, 130)
+    pix, half = _cached_snowflake_sprite(rad_q, ang_idx, dpr_tenth, color.rgba(), core.rgba())
+    painter.drawPixmap(QPointF(cx - half, cy - half), pix)
 
 
 class _FestiveOverlayBase(QWidget):
@@ -532,10 +614,14 @@ class GarlandStrip(_FestiveOverlayBase):
         self._bulb_count = 0
         self._breathing: dict[int, tuple[float, float]] = {}
         self._timer: QTimer | None = None
+        self._static_cache_key: tuple | None = None
+        self._static_pixmap: QPixmap | None = None
+        self._breathing_specs: list[tuple[int, float, float, QRect]] = []
         super().__init__(parent)
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(self.FRAME_INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
 
@@ -594,6 +680,7 @@ class GarlandStrip(_FestiveOverlayBase):
             idx: (rng.uniform(2400.0, 4000.0), rng.uniform(0.0, math.tau))
             for idx in chosen
         }
+        self._static_cache_key = None
 
     def _all_timers(self) -> tuple[QTimer, ...]:
         return (self._timer, self._unfocus_timer)
@@ -609,6 +696,7 @@ class GarlandStrip(_FestiveOverlayBase):
             self._timer.stop()
 
     def _on_environment_changed(self, reason: str) -> None:
+        self._static_cache_key = None
         if reason == 'freeze':
             self._bulb_count = 0
             self._rebuild_bulbs(max(1, self.width()))
@@ -618,6 +706,13 @@ class GarlandStrip(_FestiveOverlayBase):
         if not isValid(self) or not self._can_animate_loop():
             self._timer.stop()
             return
+        if self._static_pixmap is not None and self._breathing_specs:
+            dirty = QRegion()
+            for _idx, _bx, _wy, rect in self._breathing_specs:
+                dirty = dirty.united(rect)
+            if not dirty.isEmpty():
+                self.update(dirty)
+                return
         self.update()
 
     def resizeEvent(self, event) -> None:
@@ -797,19 +892,32 @@ class GarlandStrip(_FestiveOverlayBase):
         p.setBrush(_with_alpha(glint_color, int(round(210 * brightness))))
         p.drawEllipse(QPointF(bx - rx * 0.32, cy - ry * 0.30), max(0.85, rx * 0.26), max(0.85, ry * 0.24))
 
-    def paintEvent(self, event) -> None:
-        if not is_christmas_decor():
-            return
-        w = float(self.width())
-        h = float(self.height())
-        if w <= 16.0 or h <= 4.0:
-            return
-        self._rebuild_bulbs(int(w))
-        count = self._bulb_count
-        if count <= 0:
+    def _bulb_dirty_rect(self, bx: float, wy: float, *, wide: bool, max_y: float) -> QRect:
+        ry = 4.2 if wide else 3.4
+        sock_h = 2.0 if wide else 1.6
+        sock_y = min(wy + 0.2, max_y - ry * 2.0 - sock_h - 0.8)
+        cy = min(sock_y + sock_h + ry - 0.4, max_y - ry - 0.7)
+        pad = int(math.ceil((8.4 if wide else 6.0) + 2.6))
+        top = min(int(math.floor(sock_y)) - 2, int(math.floor(cy)) - pad)
+        bottom = int(math.ceil(cy)) + pad
+        return QRect(int(math.floor(bx)) - pad, top, pad * 2 + 1, bottom - top + 1).intersected(self.rect())
+
+    def _ensure_static_cache(self, w_int: int, h_int: int, dpr: float) -> None:
+        pal = theme()
+        key = (
+            w_int,
+            h_int,
+            max(10, int(round(dpr * 10.0))),
+            theme_name(),
+            pal.get('decor'),
+            self._bulb_count,
+            tuple(sorted(self._breathing)),
+        )
+        if self._static_cache_key == key and self._static_pixmap is not None and not self._static_pixmap.isNull():
             return
 
-        pal = theme()
+        w = float(w_int)
+        h = float(h_int)
         dark = theme_name() == 'dark'
         bulbs = festive_bulb_colors(pal)
         pine = QColor(pal['pine'])
@@ -829,19 +937,24 @@ class GarlandStrip(_FestiveOverlayBase):
         socket_color = _mix_color(candle, secondary, 0.38)
         outline_color = paper if dark else ink
 
-        wide = self.uses_sag(int(w))
-        elapsed_ms = float(self._clock.elapsed()) if self._clock.isValid() else 0.0
+        pix = QPixmap(max(1, int(round(w_int * dpr))), max(1, int(round(h_int * dpr))))
+        pix.fill(Qt.transparent)
+        pix.setDevicePixelRatio(dpr)
 
-        p = QPainter(self)
+        p = QPainter(pix)
         p.setRenderHint(QPainter.Antialiasing, True)
 
+        wide = self.uses_sag(w_int)
+        breathing_specs: list[tuple[int, float, float, QRect]] = []
+        count = self._bulb_count
+
         if wide:
-            n_swags = max(3, self.swag_count(int(w)))
+            n_swags = max(3, self.swag_count(w_int))
             swag_w = w / float(n_swags)
             y_peak = 3.2
             y_dip = min(10.8, h * 0.49)
 
-            # 1. Draw 3-5 lush evergreen pine-bough festoon swags.
+            # 1. Draw 3-5 lush evergreen pine-bough festoon swags (cached!).
             for s in range(n_swags):
                 self._paint_pine_bough_segment(
                     p,
@@ -859,7 +972,7 @@ class GarlandStrip(_FestiveOverlayBase):
                     spine_w=3.4,
                 )
 
-            # 2. Hang larger, brighter bulbs along each swag (avoiding peaks & center dip ornaments).
+            # 2. Paint static bulbs into cache; defer breathing bulbs to per-frame dynamic pass.
             u_slots = (0.14, 0.26, 0.38, 0.62, 0.74, 0.86) if n_swags == 3 else (0.17, 0.34, 0.66, 0.83)
             bulb_idx = 0
             for s in range(n_swags):
@@ -867,28 +980,28 @@ class GarlandStrip(_FestiveOverlayBase):
                 for u in u_slots:
                     bx = x0 + u * swag_w
                     wy = self._swag_y(u, y_peak=y_peak, y_dip=y_dip)
-                    brightness = self._bulb_brightness(bulb_idx, elapsed_ms)
-                    bulb_color = bulbs[bulb_idx % len(bulbs)]
-                    self._paint_bulb(
-                        p,
-                        bx,
-                        wy,
-                        bulb_color=bulb_color,
-                        socket_color=socket_color,
-                        glint_color=glint_color,
-                        outline_color=outline_color,
-                        brightness=brightness,
-                        dark=dark,
-                        wide=True,
-                        max_y=h,
-                    )
+                    if bulb_idx in self._breathing:
+                        breathing_specs.append((bulb_idx, bx, wy, self._bulb_dirty_rect(bx, wy, wide=True, max_y=h)))
+                    else:
+                        self._paint_bulb(
+                            p,
+                            bx,
+                            wy,
+                            bulb_color=bulbs[bulb_idx % len(bulbs)],
+                            socket_color=socket_color,
+                            glint_color=glint_color,
+                            outline_color=outline_color,
+                            brightness=1.0,
+                            dark=dark,
+                            wide=True,
+                            max_y=h,
+                        )
                     bulb_idx += 1
 
             # 3. Tuck tiny hanging golden stars & mini speech-bubble ornaments into each swag dip.
             for s in range(n_swags):
                 dip_x = (s + 0.5) * swag_w
                 if s % 2 == 0:
-                    # Hanging golden star with warm halo
                     star_cy = min(h - 4.8, y_dip + 5.8)
                     p.setPen(QPen(_with_alpha(candle, 210), 1.0, Qt.SolidLine, Qt.RoundCap))
                     p.drawLine(QPointF(dip_x, y_dip - 0.5), QPointF(dip_x, star_cy - 3.4))
@@ -905,7 +1018,6 @@ class GarlandStrip(_FestiveOverlayBase):
                     p.setBrush(_with_alpha(glint_color, 185))
                     p.drawEllipse(QPointF(dip_x, star_cy), 1.0, 1.0)
                 else:
-                    # Mini speech-bubble bauble ornament
                     orn_sz = min(12.0, h - y_dip + 1.0)
                     orn_y = min(h - orn_sz - 0.3, y_dip - 0.6)
                     orn_rect = QRectF(dip_x - orn_sz * 0.5, orn_y, orn_sz, orn_sz)
@@ -920,7 +1032,6 @@ class GarlandStrip(_FestiveOverlayBase):
             _draw_mini_bow(p, QRectF(2.0, 0.6, edge_bow, edge_bow))
             _draw_mini_bow(p, QRectF(w - edge_bow - 2.0, 0.6, edge_bow, edge_bow))
         else:
-            # Narrow (<960px): compact 14px straight evergreen pine trim + bright bulbs + mini bows.
             y_trim = 3.2
             self._paint_pine_bough_segment(
                 p,
@@ -942,22 +1053,22 @@ class GarlandStrip(_FestiveOverlayBase):
             for idx in range(count):
                 t = (idx + 0.5) / float(count)
                 bx = margin + t * span
-                brightness = self._bulb_brightness(idx, elapsed_ms)
-                bulb_color = bulbs[idx % len(bulbs)]
-                self._paint_bulb(
-                    p,
-                    bx,
-                    y_trim,
-                    bulb_color=bulb_color,
-                    socket_color=socket_color,
-                    glint_color=glint_color,
-                    outline_color=outline_color,
-                    brightness=brightness,
-                    dark=dark,
-                    wide=False,
-                    max_y=h,
-                )
-            # Small bows tucked strictly in gaps between bulbs (never colliding on odd bulb counts).
+                if idx in self._breathing:
+                    breathing_specs.append((idx, bx, y_trim, self._bulb_dirty_rect(bx, y_trim, wide=False, max_y=h)))
+                else:
+                    self._paint_bulb(
+                        p,
+                        bx,
+                        y_trim,
+                        bulb_color=bulbs[idx % len(bulbs)],
+                        socket_color=socket_color,
+                        glint_color=glint_color,
+                        outline_color=outline_color,
+                        brightness=1.0,
+                        dark=dark,
+                        wide=False,
+                        max_y=h,
+                    )
             bow_sz = min(10.5, h - 1.5)
             bow_xs: list[float] = [max(bow_sz * 0.5 + 1.0, margin * 0.45), min(w - bow_sz * 0.5 - 1.0, w - margin * 0.45)]
             if count >= 8:
@@ -970,6 +1081,65 @@ class GarlandStrip(_FestiveOverlayBase):
                 bow_xs.append(margin + ((count // 2) / float(count)) * span)
             for bx in bow_xs:
                 _draw_mini_bow(p, QRectF(bx - bow_sz * 0.5, 0.3, bow_sz, bow_sz))
+
+        p.end()
+        self._static_pixmap = pix
+        self._static_cache_key = key
+        self._breathing_specs = breathing_specs
+
+    def paintEvent(self, event) -> None:
+        if not is_christmas_decor():
+            return
+        w_int = self.width()
+        h_int = self.height()
+        if w_int <= 16 or h_int <= 4:
+            return
+        self._rebuild_bulbs(w_int)
+        if self._bulb_count <= 0:
+            return
+
+        p = QPainter(self)
+        dpr = _painter_dpr(p)
+        self._ensure_static_cache(w_int, h_int, dpr)
+
+        dirty_rect = event.rect()
+        if self._static_pixmap is not None and not self._static_pixmap.isNull():
+            src = QRectF(
+                dirty_rect.x() * dpr,
+                dirty_rect.y() * dpr,
+                dirty_rect.width() * dpr,
+                dirty_rect.height() * dpr,
+            )
+            p.drawPixmap(QRectF(dirty_rect), self._static_pixmap, src)
+
+        if self._breathing_specs:
+            pal = theme()
+            dark = theme_name() == 'dark'
+            bulbs = festive_bulb_colors(pal)
+            socket_color = _mix_color(QColor(pal['candle']), QColor(pal['secondary']), 0.38)
+            glint_color = QColor(pal['accentInk'])
+            outline_color = QColor(pal['paper'] if dark else pal['ink'])
+            wide = self.uses_sag(w_int)
+            elapsed_ms = float(self._clock.elapsed()) if self._clock.isValid() else 0.0
+            h = float(h_int)
+
+            p.setRenderHint(QPainter.Antialiasing, True)
+            for bulb_idx, bx, wy, b_rect in self._breathing_specs:
+                if not dirty_rect.intersects(b_rect):
+                    continue
+                self._paint_bulb(
+                    p,
+                    bx,
+                    wy,
+                    bulb_color=bulbs[bulb_idx % len(bulbs)],
+                    socket_color=socket_color,
+                    glint_color=glint_color,
+                    outline_color=outline_color,
+                    brightness=self._bulb_brightness(bulb_idx, elapsed_ms),
+                    dark=dark,
+                    wide=wide,
+                    max_y=h,
+                )
         p.end()
 
 
@@ -982,7 +1152,7 @@ class BrandOrnament(_FestiveOverlayBase):
 
     SPARKLE_INTERVAL_MS = 8_000
     SPARKLE_DURATION_MS = 300
-    FRAME_INTERVAL_MS = 33
+    FRAME_INTERVAL_MS = 16
     HAT_ANGLE_DEG = -18.0
 
     def __init__(self, target_label: QLabel, parent: QWidget | None = None) -> None:
@@ -992,6 +1162,9 @@ class BrandOrnament(_FestiveOverlayBase):
         self._sparkling = False
         self._cooldown_timer: QTimer | None = None
         self._frame_timer: QTimer | None = None
+        self._glyph_cache_key: tuple | None = None
+        self._cached_c_rect: QRectF | None = None
+        self._cached_i_dot: tuple[QPointF, QRectF] | None = None
 
         if parent is not None:
             host = parent
@@ -1008,6 +1181,7 @@ class BrandOrnament(_FestiveOverlayBase):
         self._cooldown_timer.timeout.connect(self._begin_sparkle)
 
         self._frame_timer = QTimer(self)
+        self._frame_timer.setTimerType(Qt.PreciseTimer)
         self._frame_timer.setInterval(self.FRAME_INTERVAL_MS)
         self._frame_timer.timeout.connect(self._step_sparkle)
 
@@ -1181,27 +1355,100 @@ class BrandOrnament(_FestiveOverlayBase):
         baseline_y = line_top + fm.ascent()
         return (text_x, baseline_y, font, fm, text)
 
-    def _locate_c_glyph(self) -> QRectF | None:
-        """Locate the leading 'C' glyph bounds in overlay coordinates via QFontMetrics."""
+    def _ensure_glyph_cache(self) -> None:
+        if not isValid(self._target):
+            self._glyph_cache_key = None
+            self._cached_c_rect = None
+            self._cached_i_dot = None
+            return
+        text = self._target.text()
+        if not text:
+            self._glyph_cache_key = None
+            self._cached_c_rect = None
+            self._cached_i_dot = None
+            return
+        font = self._target.font()
+        contents = self._target.contentsRect()
+        align = int(self._target.alignment())
+        offset = self.target_offset()
+        key = (
+            text,
+            font.key(),
+            contents.x(),
+            contents.y(),
+            contents.width(),
+            contents.height(),
+            align,
+            round(offset.x(), 2),
+            round(offset.y(), 2),
+        )
+        if self._glyph_cache_key == key:
+            return
+        self._glyph_cache_key = key
         origin = self._text_origin_in_overlay()
         if origin is None:
-            return None
+            self._cached_c_rect = None
+            self._cached_i_dot = None
+            return
         text_x, baseline_y, font, fm, text = origin
+
+        # Locate leading 'C'
+        c_rect: QRectF | None = None
         idx = text.find('C')
         if idx < 0:
             idx = next((i for i, ch in enumerate(text) if not ch.isspace()), -1)
-        if idx < 0:
-            return None
-        ch = text[idx]
-        prefix_w = fm.horizontalAdvance(text[:idx])
-        glyph_path = QPainterPath()
-        glyph_path.addText(0.0, 0.0, font, ch)
-        br = glyph_path.boundingRect()
-        if br.isEmpty():
-            br = fm.tightBoundingRect(ch)
-        if br.isEmpty():
-            return None
-        return QRectF(text_x + prefix_w + br.left(), baseline_y + br.top(), br.width(), br.height())
+        if idx >= 0:
+            ch = text[idx]
+            prefix_w = fm.horizontalAdvance(text[:idx])
+            glyph_path = QPainterPath()
+            glyph_path.addText(0.0, 0.0, font, ch)
+            br = glyph_path.boundingRect()
+            if br.isEmpty():
+                br = fm.tightBoundingRect(ch)
+            if not br.isEmpty():
+                c_rect = QRectF(text_x + prefix_w + br.left(), baseline_y + br.top(), br.width(), br.height())
+        self._cached_c_rect = c_rect
+
+        # Locate 'i' dot
+        i_dot: tuple[QPointF, QRectF] | None = None
+        i_idx = text.find('i')
+        if i_idx >= 0:
+            prefix = text[:i_idx]
+            prefix_w = fm.horizontalAdvance(prefix)
+            glyph_w = max(4.0, fm.horizontalAdvance(prefix + 'i') - prefix_w)
+            glyph_path = QPainterPath()
+            glyph_path.addText(0.0, 0.0, font, 'i')
+            sub_rects = [
+                poly.boundingRect()
+                for poly in glyph_path.toSubpathPolygons()
+                if not poly.boundingRect().isEmpty()
+            ]
+            if sub_rects:
+                min_top = min(r.top() for r in sub_rects)
+                dot_rects = [r for r in sub_rects if r.top() <= min_top + max(2.0, glyph_w * 0.35)]
+                dot_local = dot_rects[0]
+                for extra in dot_rects[1:]:
+                    dot_local = dot_local.united(extra)
+                dot_rect = QRectF(
+                    text_x + prefix_w + dot_local.left(),
+                    baseline_y + dot_local.top(),
+                    dot_local.width(),
+                    dot_local.height(),
+                )
+                i_dot = (dot_rect.center(), dot_rect)
+            else:
+                tight = fm.tightBoundingRect('i')
+                dot_size = max(4.0, min(glyph_w * 0.9, max(4.0, tight.height() * 0.25)))
+                cx = text_x + prefix_w + glyph_w * 0.5
+                cy = baseline_y + tight.top() + dot_size * 0.5
+                dot_rect = QRectF(cx - dot_size * 0.5, cy - dot_size * 0.5, dot_size, dot_size)
+                i_dot = (QPointF(cx, cy), dot_rect)
+        self._cached_i_dot = i_dot
+
+    def _locate_c_glyph(self) -> QRectF | None:
+        """Locate the leading 'C' glyph bounds in overlay coordinates via cached QFontMetrics."""
+        self._ensure_glyph_cache()
+        return self._cached_c_rect
 
     def hat_rect(self) -> QRectF | None:
         """Return the tilted Santa hat bounding rect perched on the top-left crown of 'C'."""
@@ -1221,48 +1468,9 @@ class BrandOrnament(_FestiveOverlayBase):
         return QRectF(left, top, hat_size, hat_size)
 
     def _locate_i_dot(self) -> tuple[QPointF, QRectF] | None:
-        """Locate the 'i' dot center and mask rect in overlay coordinates via QFontMetrics."""
-        origin = self._text_origin_in_overlay()
-        if origin is None:
-            return None
-        text_x, baseline_y, font, fm, text = origin
-        idx = text.find('i')
-        if idx < 0:
-            return None
-
-        prefix = text[:idx]
-        prefix_w = fm.horizontalAdvance(prefix)
-        glyph_w = max(4.0, fm.horizontalAdvance(prefix + 'i') - prefix_w)
-
-        # Inspect glyph subpaths to find the exact dot of 'i' above the stem.
-        glyph_path = QPainterPath()
-        glyph_path.addText(0.0, 0.0, font, 'i')
-        sub_rects = [
-            poly.boundingRect()
-            for poly in glyph_path.toSubpathPolygons()
-            if not poly.boundingRect().isEmpty()
-        ]
-        if sub_rects:
-            min_top = min(r.top() for r in sub_rects)
-            dot_rects = [r for r in sub_rects if r.top() <= min_top + max(2.0, glyph_w * 0.35)]
-            dot_local = dot_rects[0]
-            for extra in dot_rects[1:]:
-                dot_local = dot_local.united(extra)
-            dot_rect = QRectF(
-                text_x + prefix_w + dot_local.left(),
-                baseline_y + dot_local.top(),
-                dot_local.width(),
-                dot_local.height(),
-            )
-            return (dot_rect.center(), dot_rect)
-
-        # Fallback using tightBoundingRect if outline subpaths are unavailable.
-        tight = fm.tightBoundingRect('i')
-        dot_size = max(4.0, min(glyph_w * 0.9, max(4.0, tight.height() * 0.25)))
-        cx = text_x + prefix_w + glyph_w * 0.5
-        cy = baseline_y + tight.top() + dot_size * 0.5
-        dot_rect = QRectF(cx - dot_size * 0.5, cy - dot_size * 0.5, dot_size, dot_size)
-        return (QPointF(cx, cy), dot_rect)
+        """Locate the 'i' dot center and mask rect in overlay coordinates via cached QFontMetrics."""
+        self._ensure_glyph_cache()
+        return self._cached_i_dot
 
     def star_center(self) -> QPointF | None:
         located = self._locate_i_dot()
@@ -1376,7 +1584,8 @@ class SnowfallOverlay(_FestiveOverlayBase):
     """Full-window mouse-transparent crystalline snowfall overlay with strict exclusion zones."""
 
     MAX_PARTICLES = 84
-    FRAME_INTERVAL_MS = 33
+    FRAME_INTERVAL_MS = 16
+    _EXCLUSION_CACHE_TTL_MS = 180.0
     _AUTO_EXCLUDE_TYPES = (QTextEdit, QPlainTextEdit, QLineEdit, QMenu)
 
     def __init__(self, parent: QWidget) -> None:
@@ -1390,11 +1599,17 @@ class SnowfallOverlay(_FestiveOverlayBase):
         self._last_ms = 0.0
         self._timer: QTimer | None = None
         self._brief_pause_timer: QTimer | None = None
+        self._prev_flake_rects: list[QRect | None] = []
+        self._force_full_repaint = True
+        self._excl_cache_rects: list[QRect] | None = None
+        self._excl_cache_ms = -1e9
+        self._last_popup_id = 0
 
         super().__init__(parent)
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(self.FRAME_INTERVAL_MS)
         self._timer.timeout.connect(self._step)
 
@@ -1443,11 +1658,19 @@ class SnowfallOverlay(_FestiveOverlayBase):
     def _all_timers(self) -> tuple[QTimer, ...]:
         return (self._timer, self._brief_pause_timer, self._unfocus_timer)
 
+    def _invalidate_snow_cache(self, *, clear_exclusions: bool = True) -> None:
+        self._force_full_repaint = True
+        self._prev_flake_rects = []
+        if clear_exclusions:
+            self._excl_cache_rects = None
+            self._excl_cache_ms = -1e9
+
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = bool(enabled)
         if not self._enabled:
             self._brief_pause_timer.stop()
             self._briefly_paused = False
+        self._invalidate_snow_cache()
         self._sync_animation_state()
         self.update()
 
@@ -1459,6 +1682,7 @@ class SnowfallOverlay(_FestiveOverlayBase):
         if self._session_paused:
             self._brief_pause_timer.stop()
             self._briefly_paused = False
+        self._invalidate_snow_cache()
         self._sync_animation_state()
         self.update()
 
@@ -1471,13 +1695,17 @@ class SnowfallOverlay(_FestiveOverlayBase):
             return
         self._briefly_paused = True
         self._timer.stop()
+        self._invalidate_snow_cache(clear_exclusions=False)
+        self.update()
         self._brief_pause_timer.start(max(16, int(ms)))
 
     def _on_brief_pause_end(self) -> None:
         if not isValid(self):
             return
         self._briefly_paused = False
+        self._invalidate_snow_cache()
         self._sync_animation_state()
+        self.update()
 
     def _should_render_particles(self) -> bool:
         return (
@@ -1523,6 +1751,7 @@ class SnowfallOverlay(_FestiveOverlayBase):
     def _on_environment_changed(self, reason: str) -> None:
         if reason == 'freeze' and is_festive_frozen():
             self._init_particles(seed=festive_seed())
+        self._invalidate_snow_cache()
         super()._on_environment_changed(reason)
 
     # -- Exclusion zone management ------------------------------------------
@@ -1534,12 +1763,14 @@ class SnowfallOverlay(_FestiveOverlayBase):
             if ref() is widget:
                 return
         self._exclusion_widgets.append(weakref(widget))
+        self._invalidate_snow_cache()
 
     def unregister_exclusion_widget(self, widget: QWidget | None) -> None:
         self._exclusion_widgets = [
             ref for ref in self._exclusion_widgets
             if ref() is not None and ref() is not widget
         ]
+        self._invalidate_snow_cache()
 
     def register_exclusion_rect_provider(
         self,
@@ -1547,9 +1778,11 @@ class SnowfallOverlay(_FestiveOverlayBase):
         fn: Callable[[], QRect | QRectF | None],
     ) -> None:
         self._exclusion_providers[key] = fn
+        self._invalidate_snow_cache()
 
     def unregister_exclusion_rect_provider(self, key: Hashable) -> None:
         self._exclusion_providers.pop(key, None)
+        self._invalidate_snow_cache()
 
     def _widget_rect_in_overlay(self, widget: QWidget) -> QRect | None:
         if widget is None or not isValid(widget) or not widget.isVisible():
@@ -1651,14 +1884,55 @@ class SnowfallOverlay(_FestiveOverlayBase):
             coords.append((px, py, flake.layer))
         return coords
 
+    def _current_exclusions(self, *, force: bool = False) -> tuple[list[QRect], bool]:
+        """Return (exclusion_rects, changed) using a short-TTL cache plus instant popup detection."""
+        app = QApplication.instance()
+        popup = app.activePopupWidget() if app is not None else None
+        popup_id = id(popup) if popup is not None else 0
+        now_ms = float(self._clock.elapsed()) if self._clock.isValid() else 0.0
+        stale = (
+            force
+            or is_festive_frozen()
+            or self._excl_cache_rects is None
+            or popup_id != self._last_popup_id
+            or (now_ms - self._excl_cache_ms) >= self._EXCLUSION_CACHE_TTL_MS
+        )
+        if not stale:
+            return self._excl_cache_rects, False
+        fresh = self.exclusion_rects()
+        changed = self._excl_cache_rects is not None and fresh != self._excl_cache_rects
+        self._excl_cache_rects = fresh
+        self._excl_cache_ms = now_ms
+        self._last_popup_id = popup_id
+        return fresh, changed
+
+    def _compute_flake_boxes(self, w: float, h: float, exclusions: list[QRect]) -> list[QRect | None]:
+        bounds = self.rect()
+        boxes: list[QRect | None] = []
+        elapsed_tau = self._elapsed_s * math.tau
+        for flake in self._particles:
+            sway = math.sin(elapsed_tau * flake.sway_freq + flake.sway_phase) * flake.sway_amp
+            px = (flake.nx * w + sway) % w
+            py = flake.ny * h
+            pad = int(math.ceil(flake.radius + 2.5))
+            flake_box = QRect(int(px) - pad, int(py) - pad, pad * 2 + 1, pad * 2 + 1)
+            if any(rect.intersects(flake_box) for rect in exclusions):
+                boxes.append(None)
+            else:
+                clipped = flake_box.intersected(bounds)
+                boxes.append(clipped if not clipped.isEmpty() else None)
+        return boxes
+
     def eventFilter(self, watched: QObject | None, event: QEvent) -> bool:
         if watched is self.parentWidget() and isValid(self):
             etype = event.type()
             if etype == QEvent.Resize and watched is not None and isValid(watched):
                 self.setGeometry(watched.rect())
+                self._invalidate_snow_cache()
             elif etype == QEvent.Show and watched is not None and isValid(watched):
                 self.setGeometry(watched.rect())
                 self.raise_()
+                self._invalidate_snow_cache()
                 self._sync_animation_state()
         return super().eventFilter(watched, event)
 
@@ -1667,16 +1941,47 @@ class SnowfallOverlay(_FestiveOverlayBase):
             self._timer.stop()
             return
         now_ms = float(self._clock.elapsed())
-        dt = max(0.005, min(0.08, (now_ms - self._last_ms) / 1000.0))
+        dt = max(0.004, min(0.08, (now_ms - self._last_ms) / 1000.0))
         self._last_ms = now_ms
         self._elapsed_s += dt
 
+        w = float(self.width())
         h = max(120.0, float(self.height()))
         for flake in self._particles:
             flake.ny = (flake.ny + (flake.speed_px * dt) / h) % 1.0
             if flake.layer == 2:
                 flake.rotation = (flake.rotation + flake.spin_speed * dt) % math.tau
-        self.update()
+
+        if w <= 8.0:
+            return
+
+        exclusions, excl_changed = self._current_exclusions()
+        curr_boxes = self._compute_flake_boxes(w, float(self.height()), exclusions)
+
+        if self._force_full_repaint or excl_changed or len(self._prev_flake_rects) != len(curr_boxes):
+            self._force_full_repaint = False
+            self._prev_flake_rects = curr_boxes
+            self.update()
+            return
+
+        dirty = QRegion()
+        for prev_box, curr_box in zip(self._prev_flake_rects, curr_boxes):
+            if prev_box is None and curr_box is None:
+                continue
+            if prev_box is not None and curr_box is not None:
+                if abs(curr_box.y() - prev_box.y()) <= 48 and abs(curr_box.x() - prev_box.x()) <= 48:
+                    dirty = dirty.united(prev_box.united(curr_box))
+                else:
+                    dirty = dirty.united(prev_box)
+                    dirty = dirty.united(curr_box)
+            elif prev_box is not None:
+                dirty = dirty.united(prev_box)
+            else:
+                dirty = dirty.united(curr_box)
+
+        self._prev_flake_rects = curr_boxes
+        if not dirty.isEmpty():
+            self.update(dirty)
 
     def paintEvent(self, event) -> None:
         if not self._should_render_particles() or self._briefly_paused:
@@ -1686,9 +1991,14 @@ class SnowfallOverlay(_FestiveOverlayBase):
         if w <= 8.0 or h <= 8.0:
             return
 
-        exclusions = self.exclusion_rects()
-        clip_region = QRegion(self.rect())
-        for rect in exclusions:
+        paint_rect = event.rect()
+        paint_region = event.region()
+        multi_rect = paint_region.rectCount() > 1
+
+        exclusions, _ = self._current_exclusions(force=is_festive_frozen())
+        relevant_exclusions = [rect for rect in exclusions if rect.intersects(paint_rect)]
+        clip_region = QRegion(paint_rect)
+        for rect in relevant_exclusions:
             clip_region = clip_region.subtracted(QRegion(rect))
         if clip_region.isEmpty():
             return
@@ -1716,17 +2026,22 @@ class SnowfallOverlay(_FestiveOverlayBase):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setClipRegion(clip_region)
 
+        elapsed_tau = self._elapsed_s * math.tau
         for flake in self._particles:
-            sway = math.sin(self._elapsed_s * flake.sway_freq * math.tau + flake.sway_phase) * flake.sway_amp
+            sway = math.sin(elapsed_tau * flake.sway_freq + flake.sway_phase) * flake.sway_amp
             px = (flake.nx * w + sway) % w
             py = flake.ny * h
-            pad = int(math.ceil(flake.radius + 1.5))
-            flake_box = QRect(int(px) - pad, int(py) - pad, pad * 2, pad * 2)
-            if any(rect.intersects(flake_box) for rect in exclusions):
+            pad = int(math.ceil(flake.radius + 2.5))
+            flake_box = QRect(int(px) - pad, int(py) - pad, pad * 2 + 1, pad * 2 + 1)
+            if not paint_rect.intersects(flake_box):
+                continue
+            if multi_rect and not paint_region.intersects(flake_box):
+                continue
+            if relevant_exclusions and any(rect.intersects(flake_box) for rect in relevant_exclusions):
                 continue
 
             if flake.layer == 2:
-                _draw_snowflake_vector(p, px, py, flake.radius, near_col, flake.rotation, core_color=near_core)
+                _draw_snowflake_sprite(p, px, py, flake.radius, near_col, flake.rotation, core_color=near_core)
             elif flake.layer == 1:
                 p.setPen(Qt.NoPen)
                 p.setBrush(mid_col)
@@ -1767,7 +2082,7 @@ class CelebrationOverlay(_FestiveOverlayBase):
     BUBBLE_HOLD_MS = 3_000
     BUBBLE_REDUCED_HOLD_MS = 2_000
     BUBBLE_FADE_MS = 350
-    FRAME_INTERVAL_MS = 33
+    FRAME_INTERVAL_MS = 16
     FROZEN_SNAPSHOT_MS = 180.0
 
     def __init__(self, parent: QWidget) -> None:
@@ -1783,6 +2098,7 @@ class CelebrationOverlay(_FestiveOverlayBase):
         super().__init__(parent)
         self._clock = QElapsedTimer()
         self._frame_timer = QTimer(self)
+        self._frame_timer.setTimerType(Qt.PreciseTimer)
         self._frame_timer.setInterval(self.FRAME_INTERVAL_MS)
         self._frame_timer.timeout.connect(self._step)
 
@@ -2070,7 +2386,7 @@ class CelebrationOverlay(_FestiveOverlayBase):
                     col = _with_alpha(confetti_palette[dot.color_idx], alpha)
                     if dot.shape == 'snowflake' or dot.is_snowflake:
                         core = _with_alpha(ice if dark else snow, int(alpha * 0.85))
-                        _draw_snowflake_vector(p, px, py, dot.radius, col, dot.rotation + dot.spin * t_sec, core_color=core)
+                        _draw_snowflake_sprite(p, px, py, dot.radius, col, dot.rotation + dot.spin * t_sec, core_color=core)
                     elif dot.shape == 'star':
                         p.setPen(Qt.NoPen)
                         p.setBrush(col)

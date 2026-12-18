@@ -160,6 +160,7 @@ class StepPanel(QWidget):
         connect_theme_changed(self, self._refresh)
 
         self._pulse_timer = QTimer(self)
+        self._pulse_timer.setTimerType(Qt.PreciseTimer)
         self._pulse_timer.setInterval(_PULSE_INTERVAL_MS)
         self._pulse_timer.timeout.connect(self._advance_pulse)
 

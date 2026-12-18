@@ -178,6 +178,35 @@ def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
     return QSvgRenderer(path_str)
 
 
+@lru_cache(maxsize=128)
+def _cached_svg_pixmap(path_str: str, w_px: int, h_px: int) -> QPixmap:
+    renderer = _cached_svg_renderer(path_str)
+    pix = QPixmap(max(1, w_px), max(1, h_px))
+    pix.fill(Qt.transparent)
+    if renderer.isValid():
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        renderer.render(p, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+        p.end()
+    return pix
+
+
+def _render_skin_svg_cached(painter: QPainter, name: str, rect: QRectF, *, skin: str = 'christmas') -> bool:
+    from .theme import skin_icon_path, theme_name
+
+    path = skin_icon_path(name, mode=theme_name(), skin=skin, fallback=False)
+    if path is None:
+        return False
+    dev = painter.device()
+    dpr = max(1.0, float(dev.devicePixelRatioF())) if dev is not None and hasattr(dev, 'devicePixelRatioF') else 1.0
+    pix = _cached_svg_pixmap(str(path), max(1, int(round(rect.width() * dpr))), max(1, int(round(rect.height() * dpr))))
+    if pix.isNull():
+        return False
+    painter.drawPixmap(rect, pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+    return True
+
+
 def _skin_svg_renderer(name: str, *, skin: str = 'christmas') -> QSvgRenderer | None:
     from .theme import skin_icon_path, theme_name
 
@@ -194,10 +223,8 @@ def _paint_ribbon_bow(painter: QPainter, cx: float, cy: float, color: QColor, si
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-    renderer = _skin_svg_renderer('bow')
-    if renderer is not None:
-        half = size * 0.5
-        renderer.render(painter, QRectF(cx - half, cy - half, size, size))
+    half = size * 0.5
+    if _render_skin_svg_cached(painter, 'bow', QRectF(cx - half, cy - half, size, size)):
         painter.restore()
         return
 
@@ -303,10 +330,7 @@ def _paint_primary_ribbon_fold(painter: QPainter, r: QRectF, btn: QAbstractButto
     painter.translate(hat_rect.center())
     painter.rotate(-16.0)
     local = QRectF(-hat_sz * 0.5, -hat_sz * 0.5, hat_sz, hat_sz)
-    renderer = _skin_svg_renderer('santa-hat')
-    if renderer is not None:
-        renderer.render(painter, local)
-    else:
+    if not _render_skin_svg_cached(painter, 'santa-hat', local):
         sx = hat_sz / 24.0
         outline = accent_line if dark else ink
         fur = accent_ink if dark else paper
@@ -635,7 +659,7 @@ class _RippleOverlay(QWidget):
     def _ensure_running(self) -> None:
         self._last_ms = float(self._clock.elapsed())
         if not self._timer.isActive():
-            self._timer.start(16, self)
+            self._timer.start(16, Qt.PreciseTimer, self)
 
     def hideEvent(self, event) -> None:
         timer = getattr(self, '_timer', None)
@@ -774,6 +798,7 @@ class _FocusLineOverlay(QWidget):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._step)
         self.show()
@@ -906,6 +931,18 @@ class _MaterialMotionController(QObject):
     """Hooks buttons, inputs & combo popups lazily with zero form boilerplate."""
 
     _INPUT_TYPES = (QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit)
+    _HANDLED_EVENTS = frozenset((
+        QEvent.Show,
+        QEvent.Hide,
+        QEvent.Enter,
+        QEvent.Leave,
+        QEvent.MouseButtonPress,
+        QEvent.MouseButtonRelease,
+        QEvent.Resize,
+        QEvent.FocusIn,
+        QEvent.FocusOut,
+        QEvent.EnabledChange,
+    ))
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -1042,9 +1079,11 @@ class _MaterialMotionController(QObject):
         return ov
 
     def eventFilter(self, watched: QObject | None, event: QEvent) -> bool:
+        etype = event.type()
+        if etype not in self._HANDLED_EVENTS:
+            return False
         if watched is None or not isValid(watched):
             return False
-        etype = event.type()
 
         if isinstance(watched, QComboBox):
             if not getattr(watched, '_motion_combo_polished', False) and etype in (
@@ -1052,16 +1091,15 @@ class _MaterialMotionController(QObject):
                 QEvent.Enter,
                 QEvent.MouseButtonPress,
                 QEvent.FocusIn,
-                QEvent.Paint,
             ):
                 self._polish_combo(watched)
-        elif isinstance(watched, QWidget) and (
+        elif etype in (QEvent.Show, QEvent.Hide) and isinstance(watched, QWidget) and (
             getattr(watched, '_motion_combo_popup', False)
             or watched.metaObject().className() == 'QComboBoxPrivateContainer'
         ):
             if etype == QEvent.Show:
                 self._animate_combo_popup(watched)
-            elif etype == QEvent.Hide:
+            else:
                 self._stop_popup_anims(watched)
                 watched.setWindowOpacity(1.0)
         elif isinstance(watched, QAbstractButton):
@@ -1150,11 +1188,13 @@ class SlidingNavUnderline(QWidget):
         self._target_w = 0.0
         self._t = 1.0
         self._initialized = False
+        self._last_paint_rect: QRect | None = None
         self._active_btn: QAbstractButton | None = next((b for b in self._buttons if b.isChecked()), None)
 
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._step)
 
@@ -1250,10 +1290,17 @@ class SlidingNavUnderline(QWidget):
             self.sync_immediately()
         return False
 
+    def _indicator_bounds(self) -> QRect:
+        h = self.height()
+        band_h = min(h, 24)
+        top = max(0, h - band_h)
+        return QRect(int(self._cur_x) - 6, top, int(self._cur_w) + 28, band_h).intersected(self.rect())
+
     def _step(self) -> None:
         if not isValid(self):
             self._timer.stop()
             return
+        prev = self._last_paint_rect
         elapsed = float(self._clock.elapsed())
         raw = min(1.0, elapsed / 165.0)
         # Smooth cubic decelerate
@@ -1265,7 +1312,13 @@ class SlidingNavUnderline(QWidget):
             self._cur_x = self._target_x
             self._cur_w = self._target_w
             self._timer.stop()
-        self.update()
+        curr = self._indicator_bounds()
+        self._last_paint_rect = curr
+        dirty = curr.united(prev) if (prev is not None and not prev.isEmpty()) else curr
+        if not dirty.isEmpty():
+            self.update(dirty)
+        else:
+            self.update()
 
     def paintEvent(self, event) -> None:
         r = self._active_rect()
@@ -1314,6 +1367,7 @@ class _SlidingTabIndicator(QWidget):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._step)
 
@@ -1513,6 +1567,7 @@ class _DrawerSlideOverlay(QWidget):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._step)
 
@@ -1675,6 +1730,7 @@ class _StackSlideOverlay(QWidget):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._step)
         stack.installEventFilter(self)
@@ -1786,11 +1842,13 @@ class _ListSelectionRail(QWidget):
 
         self._hover_row = -1
         self._hover_alpha = 0.0
+        self._last_paint_rect: QRect | None = None
 
         self._clock = QElapsedTimer()
         self._clock.start()
         self._last_ms = 0.0
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._step)
 
@@ -1891,10 +1949,25 @@ class _ListSelectionRail(QWidget):
                     self._timer.start()
         return False
 
+    def _active_paint_rect(self) -> QRect:
+        rect = QRect()
+        if self._has_rail and self._cur_h > 6.0:
+            rail_r = QRect(0, int(self._cur_top) - 2, 12, int(self._cur_h) + 4)
+            rect = rail_r
+        if self._hover_row >= 0 and isValid(self._list):
+            item = self._list.item(self._hover_row)
+            if item is not None:
+                hr = self._list.visualItemRect(item)
+                if hr.isValid() and not hr.isEmpty():
+                    hr_pad = hr.adjusted(-2, -2, 2, 2)
+                    rect = hr_pad if rect.isEmpty() else rect.united(hr_pad)
+        return rect.intersected(self.rect())
+
     def _step(self) -> None:
         if not isValid(self) or not isValid(self._list):
             self._timer.stop()
             return
+        prev = self._last_paint_rect
         now = float(self._clock.elapsed())
         dt = max(1.0, min(48.0, now - self._last_ms))
         self._last_ms = now
@@ -1916,7 +1989,13 @@ class _ListSelectionRail(QWidget):
 
         if rail_done and hover_done:
             self._timer.stop()
-        self.update()
+        curr = self._active_paint_rect()
+        self._last_paint_rect = curr
+        dirty = curr.united(prev) if (prev is not None and not prev.isEmpty()) else curr
+        if not dirty.isEmpty():
+            self.update(dirty)
+        else:
+            self.update()
 
     def paintEvent(self, event) -> None:
         if not isValid(self._list):
@@ -1974,6 +2053,7 @@ class StatusShimmerOverlay(QWidget):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
         pill.installEventFilter(self)
@@ -2067,6 +2147,7 @@ class MonochromeShimmerBar(QProgressBar):
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
         self._unfocus_timer = QTimer(self)

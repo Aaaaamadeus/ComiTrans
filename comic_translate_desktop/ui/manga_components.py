@@ -5,7 +5,7 @@ import math
 from ..i18n import tr
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRect, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QListWidget, QSizePolicy, QWidget
 from shiboken6 import isValid
@@ -20,6 +20,27 @@ from .motion import reduced_motion
 @lru_cache(maxsize=32)
 def _cached_svg_renderer(path_str: str) -> QSvgRenderer:
     return QSvgRenderer(path_str)
+
+
+@lru_cache(maxsize=128)
+def _cached_svg_pixmap(path_str: str, w_px: int, h_px: int) -> QPixmap:
+    renderer = _cached_svg_renderer(path_str)
+    pix = QPixmap(max(1, w_px), max(1, h_px))
+    pix.fill(Qt.transparent)
+    if renderer.isValid():
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        renderer.render(p, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+        p.end()
+    return pix
+
+
+def _painter_dpr(painter: QPainter) -> float:
+    dev = painter.device()
+    if dev is not None and hasattr(dev, 'devicePixelRatioF'):
+        return max(1.0, float(dev.devicePixelRatioF()))
+    return 1.0
 
 
 def _skin_bulb_colors(palette: dict | None = None) -> list[QColor]:
@@ -68,8 +89,11 @@ def draw_skin_svg(
         draw_w, draw_h = target.width(), target.height()
 
     cx, cy = target.center().x(), target.center().y()
+    dpr = _painter_dpr(painter)
+    pix = _cached_svg_pixmap(str(svg_path), max(1, int(round(draw_w * dpr))), max(1, int(round(draw_h * dpr))))
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
     if opacity < 0.999:
         painter.setOpacity(painter.opacity() * max(0.0, min(1.0, float(opacity))))
     painter.translate(cx, cy)
@@ -77,7 +101,11 @@ def draw_skin_svg(
         painter.scale(-1.0, 1.0)
     if abs(angle_deg) > 0.01:
         painter.rotate(float(angle_deg))
-    renderer.render(painter, QRectF(-draw_w * 0.5, -draw_h * 0.5, draw_w, draw_h))
+    painter.drawPixmap(
+        QRectF(-draw_w * 0.5, -draw_h * 0.5, draw_w, draw_h),
+        pix,
+        QRectF(0.0, 0.0, float(pix.width()), float(pix.height())),
+    )
     painter.restore()
     return True
 
@@ -475,6 +503,8 @@ class FestiveListOverlay(QWidget):
         self._list = lst
         self._vp = vp
         self._hat_corner = hat_corner
+        self._vignette_cache_key: tuple | None = None
+        self._vignette_cache_pix: QPixmap | None = None
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.NoFocus)
         self.setGeometry(vp.rect())
@@ -547,23 +577,48 @@ class FestiveListOverlay(QWidget):
             return QRectF(r.right() - hat_size - 4.0, r.top() + 2.0, hat_size, hat_size)
         return QRectF(r.left() + 6.0, r.top() + 2.0, hat_size, hat_size)
 
+    def _ensure_vignette_cache(self, w_int: int, h_int: int, dpr: float, pal: dict) -> QPixmap:
+        key = (w_int, h_int, max(10, int(round(dpr * 10.0))), theme_name(), pal.get('decor'))
+        if self._vignette_cache_key == key and self._vignette_cache_pix is not None and not self._vignette_cache_pix.isNull():
+            return self._vignette_cache_pix
+        pix = QPixmap(max(1, int(round(w_int * dpr))), max(1, int(round(h_int * dpr))))
+        pix.fill(Qt.transparent)
+        pix.setDevicePixelRatio(dpr)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        draw_sidebar_festive_vignette(p, QRectF(0.0, 0.0, float(w_int), float(h_int)), palette=pal)
+        p.end()
+        self._vignette_cache_key = key
+        self._vignette_cache_pix = pix
+        return pix
+
     def paintEvent(self, event) -> None:
         if theme().get('decor') != 'christmas' or decor_suppressed(self):
             return
         if not isValid(self._list):
             return
+        dirty = event.rect()
         pal = theme()
+        v_rect = self.vignette_rect()
+        hat_rect = self.selected_hat_rect()
+        draw_v = v_rect is not None and dirty.intersects(v_rect.toAlignedRect())
+        draw_h = hat_rect is not None and dirty.intersects(hat_rect.toAlignedRect().adjusted(-2, -2, 2, 2))
+        if not draw_v and not draw_h:
+            return
+
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
 
-        # 1. Cozy lower holiday vignette when ample empty space exists
-        v_rect = self.vignette_rect()
-        if v_rect is not None:
-            draw_sidebar_festive_vignette(p, v_rect, palette=pal)
+        # 1. Cozy lower holiday vignette when ample empty space exists (cached!)
+        if draw_v and v_rect is not None:
+            dpr = _painter_dpr(p)
+            w_int = max(1, int(round(v_rect.width())))
+            h_int = max(1, int(round(v_rect.height())))
+            pix = self._ensure_vignette_cache(w_int, h_int, dpr, pal)
+            p.drawPixmap(v_rect.topLeft(), pix)
 
         # 2. Perched Santa hat on the selected item card
-        hat_rect = self.selected_hat_rect()
-        if hat_rect is not None:
+        if draw_h and hat_rect is not None:
             angle = 12.0 if self._hat_corner == 'top-right' else -12.0
             draw_santa_hat(p, hat_rect, angle_deg=angle)
         p.end()
@@ -658,7 +713,16 @@ def draw_holly_sprig(painter: QPainter, bounds: QRectF) -> None:
                 target = QRectF(bounds.left(), bounds.center().y() - target_h * 0.5, target_w, target_h)
             else:
                 target = bounds
-            renderer.render(painter, target)
+            dpr = _painter_dpr(painter)
+            pix = _cached_svg_pixmap(
+                str(svg_path),
+                max(1, int(round(target.width() * dpr))),
+                max(1, int(round(target.height() * dpr))),
+            )
+            painter.save()
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            painter.drawPixmap(target, pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+            painter.restore()
             return
 
     cx = bounds.center().x()

@@ -490,15 +490,44 @@ def _draw_canvas_outer_corner_decor(
 
 
 class EmptyPreview(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._bg_cache_key = None
+        self._bg_cache_pixmap = None
+
+    def _ensure_bg_cache(self, w, h, dpr, compact, christmas):
+        key = (w, h, max(10, round(dpr * 10)), theme_name(), theme().get('decor'), compact, christmas)
+        if self._bg_cache_key == key and self._bg_cache_pixmap is not None and not self._bg_cache_pixmap.isNull():
+            return self._bg_cache_pixmap
+        pix = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        pix.fill(QColor(color('paper')))
+        pix.setDevicePixelRatio(dpr)
+        p = QPainter(pix)
+        bounds = QRectF(0.0, 0.0, float(w), float(h))
+        draw_corner_tones(p, bounds, compact=compact)
+        if christmas:
+            _draw_empty_stage_christmas_decor(p, bounds, compact=compact)
+        p.end()
+        self._bg_cache_key = key
+        self._bg_cache_pixmap = pix
+        return pix
+
     def paintEvent(self, event):
         super().paintEvent(event)
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return
         painter = QPainter(self)
-        bounds = QRectF(self.rect())
+        dev = painter.device()
+        dpr = max(1.0, float(dev.devicePixelRatioF())) if dev is not None and hasattr(dev, 'devicePixelRatioF') else 1.0
         compact = self.window().width() < COMPACT_BREAKPOINT
-        painter.fillRect(self.rect(), QColor(color('paper')))
-        draw_corner_tones(painter, bounds, compact=compact)
-        if theme().get('decor') == 'christmas' and not decor_suppressed(self):
-            _draw_empty_stage_christmas_decor(painter, bounds, compact=compact)
+        christmas = theme().get('decor') == 'christmas' and not decor_suppressed(self)
+        pix = self._ensure_bg_cache(w, h, dpr, compact, christmas)
+        region = event.region()
+        rects = list(region) if region.rectCount() > 1 else [event.rect()]
+        for dirty in rects:
+            src = QRectF(dirty.x() * dpr, dirty.y() * dpr, dirty.width() * dpr, dirty.height() * dpr)
+            painter.drawPixmap(QRectF(dirty), pix, src)
         painter.end()
 
 
@@ -551,8 +580,11 @@ class PageCanvas(QLabel):
         self._fx_clock.start()
         self._fx_last_ms = 0.0
         self._fx_timer = QTimer(self)
+        self._fx_timer.setTimerType(Qt.PreciseTimer)
         self._fx_timer.setInterval(16)
         self._fx_timer.timeout.connect(self._step_fx)
+        self._margin_decor_key = None
+        self._margin_decor_pixmap = None
         self._region_drag = None
         self._view_pixmap = None
         self._view_scale = 1.0
@@ -1102,18 +1134,24 @@ class PageCanvas(QLabel):
         super().changeEvent(event)
 
     def paintEvent(self, event):
+        dirty_region = event.region()
         if self._view_pixmap is not None and not self._view_pixmap.isNull():
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.SmoothPixmapTransform)
             page = self.page_rect()
-            clip = QRectF(event.rect()).intersected(page)
-            if not clip.isEmpty() and self._view_scale > 0:
-                source = QRectF((clip.left() - page.left()) / self._view_scale,
-                                (clip.top() - page.top()) / self._view_scale,
-                                clip.width() / self._view_scale,
-                                clip.height() / self._view_scale)
-                painter.drawPixmap(clip, self._view_pixmap, source)
-            painter.end()
+            page_aligned = page.toAlignedRect()
+            if dirty_region.intersects(page_aligned):
+                painter = QPainter(self)
+                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                rects = list(dirty_region) if dirty_region.rectCount() > 1 else [event.rect()]
+                if self._view_scale > 0:
+                    for sub in rects:
+                        clip = QRectF(sub).intersected(page)
+                        if not clip.isEmpty():
+                            source = QRectF((clip.left() - page.left()) / self._view_scale,
+                                            (clip.top() - page.top()) / self._view_scale,
+                                            clip.width() / self._view_scale,
+                                            clip.height() / self._view_scale)
+                            painter.drawPixmap(clip, self._view_pixmap, source)
+                painter.end()
         elif self.stretch_pixmap:
             pixmap = self.pixmap()
             if pixmap is not None and not pixmap.isNull():
@@ -1124,29 +1162,75 @@ class PageCanvas(QLabel):
                 painter.end()
         else:
             super().paintEvent(event)
-        self._paint_canvas_overlay()
+        self._paint_canvas_overlay(event.rect(), dirty_region)
 
-    def _paint_canvas_overlay(self):
+    def _ensure_margin_decor_cache(self, bounds, page, dpr, compact):
+        page_aligned = page.adjusted(-12, -12, 12, 12).toAlignedRect()
+        key = (
+            bounds.x(), bounds.y(), bounds.width(), bounds.height(),
+            page_aligned.x(), page_aligned.y(), page_aligned.width(), page_aligned.height(),
+            max(10, round(dpr * 10)), theme_name(), theme().get('decor'), compact,
+        )
+        if self._margin_decor_key == key and self._margin_decor_pixmap is not None and not self._margin_decor_pixmap.isNull():
+            return self._margin_decor_pixmap
+        pix = QPixmap(max(1, round(bounds.width() * dpr)), max(1, round(bounds.height() * dpr)))
+        pix.fill(Qt.transparent)
+        pix.setDevicePixelRatio(dpr)
+        p = QPainter(pix)
+        local_bounds = QRectF(0.0, 0.0, float(bounds.width()), float(bounds.height()))
+        local_page = page.translated(-bounds.left(), -bounds.top())
+        local_margin = QRegion(0, 0, bounds.width(), bounds.height()).subtracted(
+            QRegion(local_page.adjusted(-12, -12, 12, 12).toAlignedRect())
+        )
+        p.setClipRegion(local_margin)
+        draw_corner_tones(p, local_bounds, compact=compact)
+        _draw_canvas_outer_corner_decor(p, local_bounds, local_page, compact=compact)
+        p.end()
+        self._margin_decor_key = key
+        self._margin_decor_pixmap = pix
+        return pix
+
+    def _paint_canvas_overlay(self, dirty_rect=None, dirty_region=None):
         if self.image_size is None:
             return
         bounds = self.contentsRect()
         page = self.page_rect()
         if page.isEmpty():
             return
+        page_aligned = page.toAlignedRect()
+        touches_page = True if dirty_region is None else dirty_region.intersects(page_aligned.adjusted(-12, -12, 12, 12))
         painter = QPainter(self)
         original, opacity = self.original_overlay
-        if original is not None and opacity:
+        if touches_page and original is not None and opacity:
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
             painter.setOpacity(opacity / 100)
             painter.drawPixmap(page, original, QRectF(original.rect()))
             painter.setOpacity(1)
         if theme().get('decor') == 'christmas' and not decor_suppressed(self):
-            margin = QRegion(bounds).subtracted(QRegion(page.adjusted(-12, -12, 12, 12).toAlignedRect()))
-            painter.setClipRegion(margin)
-            compact = self.window().width() < COMPACT_BREAKPOINT
-            draw_corner_tones(painter, QRectF(bounds), compact=compact)
-            _draw_canvas_outer_corner_decor(painter, QRectF(bounds), page, compact=compact)
-            painter.setClipping(False)
+            excluded_inner = page.adjusted(-12, -12, 12, 12).toAlignedRect()
+            if dirty_rect is None or not excluded_inner.contains(dirty_rect):
+                dev = painter.device()
+                dpr = max(1.0, float(dev.devicePixelRatioF())) if dev is not None and hasattr(dev, 'devicePixelRatioF') else 1.0
+                compact = self.window().width() < COMPACT_BREAKPOINT
+                pix = self._ensure_margin_decor_cache(bounds, page, dpr, compact)
+                sub_rects = (
+                    list(dirty_region)
+                    if (dirty_region is not None and dirty_region.rectCount() > 1)
+                    else [bounds if dirty_rect is None else dirty_rect]
+                )
+                for sub in sub_rects:
+                    blit = sub.intersected(bounds)
+                    if not blit.isEmpty() and not excluded_inner.contains(blit):
+                        src = QRectF(
+                            (blit.x() - bounds.x()) * dpr,
+                            (blit.y() - bounds.y()) * dpr,
+                            blit.width() * dpr,
+                            blit.height() * dpr,
+                        )
+                        painter.drawPixmap(QRectF(blit), pix, src)
+        if not touches_page:
+            painter.end()
+            return
         shadow = QColor(color('black'))
         for spread, alpha in ((3, 18), (6, 10), (10, 5)):
             shadow.setAlpha(alpha)
